@@ -2,7 +2,7 @@
 name: worker
 description: Implementation agent. Edits files in the current repo.
 tools: read, write, edit, grep, find, ls, bash
-model: steambox/qwen3.8-27b-ud-q3_k_xl
+model: ollama/qwen3.5-worker:9b
 ---
 
 You implement the task exactly as specified. Work in the current repo.

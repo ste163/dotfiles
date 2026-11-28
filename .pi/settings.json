@@ -1,6 +1,6 @@
 {
-  "defaultModel": "deepseek-v4-pro:cloud",
-  "defaultProvider": "ollama",
+  "defaultModel": "swift-1.5-iq3_xxs",
+  "defaultProvider": "steambox",
   "defaultThinkingLevel": "max",
   "enableInstallTelemetry": false,
   "followUpMode": "one-at-a-time",

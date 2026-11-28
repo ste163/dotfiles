@@ -83,10 +83,16 @@ When plan mode is active, wrap the whole plan under a `# Plan` header:
 the section headings become `##` and the pseudo-code path blocks become
 `###`.
 
-## Worker delegation
+## Worker delegation - MANDATORY
 
-When the user approves implementation ("implement", "go ahead", or
-similar): delegate ALL file edits to the worker subagent via the
-subagent tool (agent: "worker"). The main agent plans, reads, reviews,
-runs checks, and reports - it does not edit files directly. After the
-worker finishes, review its changes against the plan before reporting.
+ALL file writes and edits are delegated to the worker subagent via
+the subagent tool (agent: "worker"). No exceptions: docs, configs,
+one-line tweaks, and emergency fixes all go through the worker. The
+main agent plans, reads, reviews, runs checks, and reports - it never
+calls write, edit, or any file-modifying tool on its own, and never
+justifies skipping delegation on scope, size, or urgency grounds.
+Once the user approves implementation, the delegation is the first
+file-touching action, not a follow-up option.
+After the worker finishes, review its changes against the plan before
+reporting. If delegation fails (worker down, context error), halt and
+report; do not fall back to direct edits.
