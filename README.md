@@ -50,7 +50,7 @@ brew install btop
 
 ## pi
 
-Install from <https://pi.dev/> A `worker` subagent does file edits in this repo (see `.pi/agents/worker.md`). The repo's local-model history lives in `local-llm.md`. Timed worker tests are recorded in `local-llm.md`. The worker model lives on the SteamOS box and is served by llama.cpp.
+Install from <https://pi.dev/>. The default pi model runs locally on the SteamOS box, served by Strata; a cloud ceiling model (DeepSeek V4 Pro) is rationed by subscription quota. Setup and routing live in `local-llm.md`.
 
 After running `install.sh` (and after `pi` is installed), manually run:
 
@@ -61,26 +61,24 @@ pi update --all
 to install packages referenced in `settings.json` (package installs live under
 `~/.pi/agent/npm` and `git`, which aren't synced across machines).
 
-### Local LLM (SteamOS worker)
+### Local LLM (SteamOS box)
 
-The `worker` subagent runs against a local Qwen3.8-27B (Q3_K_XL, MTP draft 2)
-served by llama-server in a podman container on the SteamOS box. Model
-management is one command each way:
+pi's default model (Qwen3.8-Flash-Next, Swift 1.5 pack, IQ3_XXS) is
+served by Strata on the SteamOS box:
 
 ```sh
 ssh deck@steamdeck.local   # into the box
-podman start qwen          # start serving the worker model
-podman stop qwen           # stop serving
+strata-start               # launch the model server
 ```
 
 Notes:
 
-- After `podman start qwen` the model loads in ~30s; it serves an OpenAI-compatible
-  API on port 8080, reachable as `steamdeck.local:8080`.
+- Startup takes ~1 minute; it serves an OpenAI-compatible API on port
+  8080, reachable as `steamdeck.local:8080`.
 - pi on this Mac reaches it through the `steambox` provider in
-  `.pi/models.json`; the worker subagent pin lives in `.pi/agents/worker.md`.
-- Power the box off when done; nothing auto-starts.
-- Full local-model history and the battery results: `local-llm.md`.
+  `.pi/models.json`.
+- The box must not sleep while serving; power it off when done.
+- Full setup, operational rules, and routing: `local-llm.md`.
 
 ### Skills
 
