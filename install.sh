@@ -57,9 +57,9 @@ done
 # --- Pi config (item-level symlinks, never the whole ~/.pi/agent dir) ---
 # ~/.pi/agent holds real credentials (auth.json) and state (sessions/, npm/)
 # that must never be synced via a public dotfiles repo, so only known config
-# items are linked individually. models.json is tracked because it carries no
-# literal secrets: keys are dummies or $ENV interpolation, and real keys live
-# in per-machine shell profiles.
+# items are linked individually. models.json is machine-local and
+# gitignored: keys are dummies or $ENV interpolation, and real keys live
+# in per-machine shell profiles. Never commit it.
 PI_SRC="$DOTFILES/.pi"
 PI_DST="$HOME/.pi/agent"
 mkdir -p "$PI_DST"
@@ -68,7 +68,6 @@ PI_ITEMS=(
   "settings.json:file"
   "keybindings.json:file"
   "APPEND_SYSTEM.md:file"
-  "mcp.json:file"
   "models.json:file"
   "agents:dir"
   "skills:dir"
