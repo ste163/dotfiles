@@ -1,28 +1,20 @@
 # Local LLM Setup
 
-State: locked in November 28, 2026. This doc is the current setup only;
-the research and evaluation history lives in git history.
+State: locked in November 28, 2026.
 
 ## Architecture
 
-Two orchestrators, one machine each:
+Two LLMs, one machine each:
 
 - Orchestrator (default): Swift 1.5 Flash-Next IQ3_XXS on the SteamOS
-  box via Strata. Free at the margin - unlimited runs, 24/7 outside
-  gaming hours.
+  box via Strata. Free at the margin.
 - Orchestrator (ceiling): DeepSeek V4 Pro (cloud, ollama provider).
-  Rationed by subscription quota: hardest reasoning, greenfield builds,
-  competitive code, urgent interactive turns.
-
-The orchestrator plans, reads, runs commands, and edits files
-directly. The subagent delegation workflow was removed on
-November 28, 2026: the local orchestrator proved fast enough, and
-context pressure is handled by writing files out and compacting.
+  Rationed by subscription quota.
 
 ## SteamOS box (orchestrator)
 
 - Hardware: RX 9070 XT 16GB (gfx1201, RDNA4), Ryzen 5 5600X, 64GB DDR4
-  at 3600 MT/s (A-XMP Profile 1 ON), 1TB NVMe.
+  at 3600 MT/s, 1TB NVMe.
 - Engine: Strata, run bare on the host. Bundled ROCm wheels, nothing
   installed at system level, survives SteamOS updates. Never pacman.
 - Model: Qwen3.8-Flash-Next, Swift 1.5 pack, IQ3_XXS - 125B MoE, ~6B
@@ -44,7 +36,36 @@ Operational rules:
   runs on that signature.
 - LLM serving and gaming take turns for the GPU.
 
-## Mac (pi host)
+### Disable sleep/suspend
+ Masking links the sleep targets to /dev/null — nothing can start a sleep, not KDE, not
+ logind, not a cron. Run on the box, one line per paste (needs deck password):
+
+ ```
+   sudo systemctl mask sleep.target
+ ```
+
+ ```
+   sudo systemctl mask suspend.target
+ ```
+
+ ```
+   sudo systemctl mask hibernate.target
+ ```
+
+ ```
+   sudo systemctl mask hybrid-sleep.target
+ ```
+
+ Verify:
+
+ ```
+   systemctl is-suspended 2>/dev/null; systemctl status suspend.target | head -3
+ ```
+ (Should return masked`)
+
+To undo, run same commands with `unmask`
+
+## Mac
 
 - M1 Pro, 16GB RAM. Runs pi + Ollama.
 - Ollama serves the web search relay (@ollama/pi-web-search hits
@@ -61,14 +82,3 @@ Operational rules:
 - Changing models.json requires restarting the running pi: a live
   session caches the model catalog.
 
-## Routing (locked)
-
-| Work | Orchestrator |
-| --- | --- |
-| Routine edits, repo surgery, batch/overnight runs, retries, best-of-N, anything with screenshots | Swift 1.5 |
-| Hardest reasoning, greenfield builds, competitive code, 1M-context tracking, urgent interactive turns | DeepSeek V4 Pro (quota-rationed) |
-
-Capability note: Swift 1.5 and V4 Pro Max are the same tier with split
-strengths. V4 Pro: LiveCodeBench 93.5, HLE 42.7, NL2Repo 61.5, 1M
-native context. Swift: SWE-bench Pro 62.5, SWE-bench Multilingual
-81.0, JobBench 55.7, vision input.

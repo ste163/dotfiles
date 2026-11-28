@@ -4,7 +4,7 @@
   "defaultThinkingLevel": "max",
   "enableInstallTelemetry": false,
   "followUpMode": "one-at-a-time",
-  "lastChangelogVersion": "1.6.1",
+  "lastChangelogVersion": "1.7.0",
   "packages": [
     "npm:@gotgenes/pi-permission-system",
     "npm:pi-lens",
@@ -17,7 +17,7 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "43.0.0",
     "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.2",
-    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "42.2.1",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.5.2"
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "46.1.0",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.5.3"
   }
 }
