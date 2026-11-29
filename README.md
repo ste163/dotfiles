@@ -50,7 +50,7 @@ brew install btop
 
 ## pi
 
-Install from <https://pi.dev/>
+Install from <https://pi.dev/>. The default pi model (`steambox/swift-1.5-iq3_xxs`) runs locally on the SteamOS box, served by Strata. Setup and operational rules live in `local-llm.md`.
 
 After running `install.sh` (and after `pi` is installed), manually run:
 
@@ -60,6 +60,25 @@ pi update --all
 
 to install packages referenced in `settings.json` (package installs live under
 `~/.pi/agent/npm` and `git`, which aren't synced across machines).
+
+### Local LLM (SteamOS box)
+
+pi's default model (`steambox/swift-1.5-iq3_xxs`) is
+served by Strata on the SteamOS box:
+
+```sh
+ssh deck@steamdeck.local   # into the box
+strata-start               # launch the model server
+```
+
+Notes:
+
+- Startup takes ~1 minute; it serves an OpenAI-compatible API on port
+  8080, reachable as `steamdeck.local:8080`.
+- pi on this Mac reaches it through the `steambox` provider in
+  `.pi/models.json`.
+- The box must not sleep while serving; power it off when done.
+- Full setup and operational rules: `local-llm.md`.
 
 ### Skills
 
