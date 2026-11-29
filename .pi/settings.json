@@ -2,6 +2,13 @@
   "defaultModel": "swift-1.5-iq3_xxs",
   "defaultProvider": "steambox",
   "defaultThinkingLevel": "max",
+  "compaction": {
+    "modelOverrides": {
+      "steambox/swift-1.5-iq3_xxs": {
+        "reserveTokens": 52429
+      }
+    }
+  },
   "enableInstallTelemetry": false,
   "followUpMode": "one-at-a-time",
   "lastChangelogVersion": "1.7.0",
@@ -15,8 +22,8 @@
     "anthropicExtraUsage": false
   },
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "43.0.0",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.2",
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "46.1.0",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
     "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "46.1.0",
     "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.5.3"
   }

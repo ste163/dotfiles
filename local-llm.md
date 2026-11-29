@@ -15,6 +15,27 @@
 - API: OpenAI-compatible on 0.0.0.0:8080 (LAN, no API key). One request
   at a time.
 
+### Launch command
+
+In `~/.bashrc` on the box:
+
+```sh
+strata-up() {
+  command strata launch \
+    --restart \
+    --family swift \
+    --model iq3_xxs \
+    --context 256k \
+    --vision off \
+    --tune skip \
+    --access lan \
+    --no-api-key \
+    --port 8080 \
+    --parallel 1 \
+    --set resident-budget-gib=46
+}
+```
+
 ### Disable sleep/suspend
 
 Masking links the sleep targets to /dev/null - nothing can start a
