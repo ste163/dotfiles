@@ -1,0 +1,25 @@
+{
+  "name": "pi-durable-researcher",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-config-file=node.config.json --test --experimental-strip-types --experimental-test-coverage --test-coverage-lines=70 --test-coverage-branches=70 --test-coverage-functions=70 \"src/**/*.spec.ts\"",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint .",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "@modelcontextprotocol/sdk": "1.20.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.4",
+    "oxfmt": "0.72.0",
+    "oxlint": "1.87.0",
+    "typescript": "7.0.2"
+  }
+}

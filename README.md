@@ -132,6 +132,19 @@ rerun `install.sh` once so its symlink gets created in `.pi/extensions/`. After 
 editing the extension's source is live immediately (same as everything else symlinked
 by this repo) — only brand-new extension directories need `install.sh` rerun.
 
+### pi-durable
+
+[`pi-durable/researcher/`](pi-durable/researcher/) is a standalone TypeScript
+project — the durable research agent built on `@earendil-works/pi-durable`.
+Run with `node --experimental-strip-types`; there is no build step. It is not
+a pi extension and is not bridged by install.sh; pi spawns it as an MCP stdio
+server via `.pi/mcp.json` (symlinked to `~/.pi/agent/mcp.json` by
+`install.sh`). Research state lives in `~/.pi/agent/durable/` (SQLite,
+reports, pidfile).
+
+Both dev projects share the repo's development standards (root `AGENTS.md`)
+and the shared verification hook (`scripts/hooks/verify-project.sh`).
+
 ## neovim
 
 > Setup using NVIM v0.13 (experimental), using the built-in package manager and built-in tree-sitter. Using the experimental v0.13 as it supports image rendering natively.
