@@ -2,11 +2,13 @@
  * research.ts — the ResearchJob state machine, its documents, and the worker
  * conversation's tools.
  *
- * Flow: survey (snippet-only planning, queue via record_plan) -> per-site
- * loop (fetch + record_findings in the same turn) -> review (deeper passes on
- * open questions) -> final (record_report). All research state lives in
- * documents; the task state is the status. The worker's context is compacted
- * in the background by the harness; raw pages never leave the worker.
+ * Flow: the worker researches in passes. One pass = one worker run that
+ * searches, fetches only what it needs, records findings, and either writes
+ * the report (record_report) or says what is still open. The decision is
+ * enforced in code: report written -> terminal; otherwise the next pass runs,
+ * up to MAX_PASSES. Research state lives in documents; the task state is the
+ * pass number. The worker's context is compacted in the background; raw pages
+ * never leave the worker.
  */
 
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
@@ -24,13 +26,13 @@ import {
   type TaskRuntime,
   type UsageState,
 } from "@earendil-works/pi-durable";
-import { arr, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, obj, str } from "@earendil-works/pi-schema";
 import { MODEL_ID, PROVIDER_ID } from "./constants.ts";
 import { contentSnippet, type WebApi } from "./web.ts";
 
 // --------------------------------------------------------------------------
 // Logging seam — production wires pi's MCP logging channel (see main.ts), so
-// phase and tool timings stream to ~/.pi/agent/mcp.log in real time.
+// pass and tool timings stream to ~/.pi/agent/mcp.log in real time.
 
 export type ResearchLogger = (message: string) => void;
 
@@ -89,23 +91,12 @@ async function logPhaseUsage(
 // State shapes (object-literal types: pi-durable documents require the
 // JsonObject index signature, which interfaces do not satisfy implicitly)
 
-export type SiteRequest = {
-  site: string;
-  url?: string;
-  question: string;
-};
-
 export type SiteEntry = {
   title: string;
   url: string;
   dateAccessed: string;
   topic: string;
   synthesis: string;
-};
-
-export type PlanState = {
-  queue: SiteRequest[];
-  openQuestions: string[];
 };
 
 export type FindingsState = {
@@ -148,16 +139,6 @@ export const JobsDoc = defineDoc<JobsState>({
   checkpointWhen: () => true,
 });
 
-export const PlanDoc = defineDoc<PlanState>({
-  kind: "research.plan",
-  version: 1,
-  scope: "conversation",
-  history: "latest",
-  fork: "initial",
-  initial: () => ({ queue: [], openQuestions: [] }),
-  checkpointWhen: () => true,
-});
-
 export const FindingsDoc = defineDoc<FindingsState>({
   kind: "research.findings",
   version: 1,
@@ -184,15 +165,17 @@ export const ReportDoc = defineDoc<ReportState>({
 export const WORKER_INSTRUCTIONS = `You are a research worker inside a durable research agent.
 
 Hard rules:
-- Planning uses search results (titles, URLs, snippets) ONLY. Never load a page during planning, never invent a source from memory.
-- A fetched page ALWAYS gets its full synthesis written via record_findings in the same turn. Never fetch for planning.
-- Deeper passes happen only on open questions. Stop chasing a question when a new search adds no new sources; report it as unresolved with what was tried.
+- Batch your searches: issue all the initial search_web calls as parallel tool calls in one turn, instead of deciding one search at a time.
+- Search results (titles, URLs, snippets) drive what you fetch. Never load a page while deciding what to search next, never invent a source from memory.
+- A fetched page ALWAYS gets its full synthesis written via record_findings in the same turn.
+- Be pragmatic: stop as soon as the topic is answered. Do not chase extra angles or fetch pages that only confirm what you already have.
+- When a pass cannot answer everything, say so with the missing points instead of guessing. The next pass continues from your findings.
 - Never paste raw page text into your answers; synthesize into the record tools.`;
 
 export const MAX_WORKER_TURNS = 40;
-export const MAX_PLAN_SITES = 6;
-/** Cap on new entries a single review pass may add. */
-export const MAX_REVIEW_ADDITIONS = 3;
+export const MAX_PASSES = 3;
+/** Pass ceiling for light mode. */
+export const LIGHT_MAX_PASSES = 2;
 
 export const DEFAULT_WORKER_MODEL: ModelRef = {
   provider: PROVIDER_ID,
@@ -207,34 +190,26 @@ export function workerAgent(model: ModelRef = DEFAULT_WORKER_MODEL): AgentChange
   };
 }
 
-export function surveyPrompt(topic: string): string {
+export function passPrompt(
+  topic: string,
+  passNumber: number,
+  lastPass: boolean,
+  mode: ResearchMode,
+): string {
+  if (mode === "light") {
+    const closing = lastPass
+      ? "This is the final pass: write the report via record_report no matter what, listing unresolved questions honestly with what was tried."
+      : 'If anything is still unanswered, stop here and answer "more needed" with a short list of what is missing.';
+    return `Research topic: ${topic}
+
+Quick lookup. Batch up to 2 searches as parallel tool calls, fetch at most 2 pages, and answer from the best legitimate source. Write a SHORT report with record_report and answer "report written". At most 2 passes; do not chase extra angles. Never invent sources or URLs. ${closing}`;
+  }
+  const closing = lastPass
+    ? "This is the final pass: write the report via record_report no matter what, listing unresolved questions honestly with what was tried."
+    : 'If anything is still unanswered, stop here and answer "more needed" with a short list of what is missing.';
   return `Research topic: ${topic}
 
-Phase: survey. Plan the research WITHOUT loading any pages.
-Use search_web with several angles. From actual search results (title, URL, snippet) build the queue of sites to research, and call record_plan with it. Queue at most ${MAX_PLAN_SITES} sites: dedupe by domain, prefer primary sources, and only queue a site when the snippet alone does not answer its question. Never invent sources or URLs. Then answer "plan recorded".`;
-}
-
-export function sitePrompt(site: SiteRequest): string {
-  const locate =
-    site.url === undefined
-      ? "Its URL was not known at planning time: run one narrow search to locate it first."
-      : `URL: ${site.url}`;
-  return `Research topic: ${site.question}
-
-Phase: research one site. ${locate}
-Fetch the page with fetch_page, then write the FULL synthesis via record_findings in this same turn: title, url, today's date (YYYY-MM-DD), the site's topic in one sentence, and the synthesized findings (important facts, gotchas, numbers). Never paste raw page text into your answer. Then answer "recorded".`;
-}
-
-export function reviewPrompt(topic: string): string {
-  return `Research topic: ${topic}
-
-Phase: review. Look at the findings and the open questions. If any open question still lacks an answer, run targeted search_web searches (snippets only, no page loads) for additional sources and call record_plan with at most ${MAX_REVIEW_ADDITIONS} NEW entries only, keeping any existing open questions that remain. If every open question is either answered or has had a pass that found nothing new, answer "complete" with nothing else.`;
-}
-
-export function finalPrompt(topic: string): string {
-  return `Research topic: ${topic}
-
-Phase: final. Synthesize the full report from the recorded findings and open questions: what to do, gotchas, key findings, and a section of unresolved questions with what was attempted for each. Write it via record_report, then answer "report written".`;
+Pass ${passNumber}. Research directly: batch your initial searches as parallel tool calls, fetch only the pages you need to answer the topic, and record each page's synthesis with record_findings. Be pragmatic: answer the topic, do not over-collect, and stop as soon as it is answered. Never invent sources or URLs. When the topic is answered, write the full report with record_report and answer "report written". ${closing}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +237,9 @@ const searchTool = (web: WebApi) =>
     async execute(args) {
       const started = Date.now();
       const results = await web.search(args.query);
-      researchLog(`tool=search_web ms=${Date.now() - started} results=${results.length}`);
+      researchLog(
+        `tool=search_web ms=${Date.now() - started} results=${results.length} query=${args.query}`,
+      );
       return { output: [{ type: "text", text: formatSearchResults(results) }] };
     },
   });
@@ -277,36 +254,12 @@ const fetchTool = (web: WebApi) =>
     async execute(args) {
       const started = Date.now();
       const page = await web.fetchPage(args.url);
-      researchLog(`tool=fetch_page ms=${Date.now() - started} chars=${page.content.length}`);
+      researchLog(
+        `tool=fetch_page ms=${Date.now() - started} chars=${page.content.length} url=${args.url}`,
+      );
       return { output: [{ type: "text", text: `# ${page.title}\n\n${page.content}` }] };
     },
   });
-
-const recordPlanTool = defineTool({
-  name: "record_plan",
-  description: "Write the research plan queue and open questions. Replaces the previous plan.",
-  parameters: obj({
-    queue: arr(
-      obj({
-        site: str(),
-        url: opt(str()),
-        question: str(),
-      }),
-    ),
-    openQuestions: opt(arr(str())),
-  }),
-  replay: "safe",
-  async execute(args, api) {
-    await api.commit(async (tx) => {
-      const plan = await tx.doc(PlanDoc, api.conversationId);
-      const queue = args.queue.slice(0, MAX_PLAN_SITES);
-      plan.queue = queue;
-      plan.openQuestions = args.openQuestions ?? [];
-    }, BACKGROUND_CONTEXT);
-    const recorded = Math.min(args.queue.length, MAX_PLAN_SITES);
-    return { output: [{ type: "text", text: `plan recorded: ${recorded} sites` }] };
-  },
-});
 
 const recordFindingsTool = defineTool({
   name: "record_findings",
@@ -359,7 +312,7 @@ const recordReportTool = defineTool({
 export function researchExtension(web: WebApi) {
   return defineExtension({
     name: "research",
-    tools: [searchTool(web), fetchTool(web), recordPlanTool, recordFindingsTool, recordReportTool],
+    tools: [searchTool(web), fetchTool(web), recordFindingsTool, recordReportTool],
     tasks: [ResearchJob],
   });
 }
@@ -372,13 +325,17 @@ export interface ResearchJobInput {
   topic: string;
   /** Model the worker conversation runs on; injectable for tests. */
   model: ModelRef;
+  /** light = one fast bounded pass; deep = thorough multi-pass research. */
+  mode: ResearchMode;
 }
 
-export type ResearchJobState =
-  | { phase: "survey"; workerId?: ConversationId }
-  | { phase: "sites"; done: number; workerId: ConversationId }
-  | { phase: "review"; seen: number; workerId: ConversationId }
-  | { phase: "final"; workerId: ConversationId };
+export type ResearchMode = "light" | "deep";
+
+export type ResearchJobState = {
+  phase: "run";
+  pass: number;
+  workerId?: ConversationId;
+};
 
 export type ResearchJobResult = string;
 
@@ -404,7 +361,7 @@ export async function createWorker(
     const entry = jobs.jobs[input.jobId];
     if (entry !== undefined) entry.workerId = created.id;
     workerId = created.id;
-    return { status: "running", checkpoint: { phase: "survey", workerId: created.id } };
+    return { status: "running", checkpoint: { phase: "run", pass: 0, workerId: created.id } };
   }, context);
   if (workerId === undefined) {
     throw new Error("worker creation did not commit");
@@ -415,95 +372,35 @@ export async function createWorker(
 export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, ResearchJobResult>({
   name: "research.job",
   version: 1,
-  initial: () => ({ phase: "survey" }),
+  initial: () => ({ phase: "run", pass: 0 }),
   phases: {
-    async survey(task, runtime, context) {
+    async run(task, runtime, context) {
       const started = Date.now();
-      const workerId = await createWorker(runtime, task.id, task.input, context);
+      const { pass } = task.state.checkpoint;
+      let workerId = task.state.checkpoint.workerId;
+      if (workerId === undefined) {
+        workerId = await createWorker(runtime, task.id, task.input, context);
+      }
+      const maxPasses = task.input.mode === "light" ? LIGHT_MAX_PASSES : MAX_PASSES;
+      const passNumber = pass + 1;
+      const lastPass = passNumber >= maxPasses;
       const worker = (await runtime.conversation(workerId, context))!;
-      const surveySubmission = await worker.submit(
+      const submission = await worker.submit(
         {
           type: "input",
-          content: surveyPrompt(task.input.topic),
-          requestId: `job:${task.input.jobId}:survey`,
+          content: passPrompt(task.input.topic, passNumber, lastPass, task.input.mode),
+          requestId: `job:${task.input.jobId}:pass:${passNumber}`,
         },
         context,
       );
-      const settled = await surveySubmission.wait(context);
+      const settled = await submission.wait(context);
       if (settled.status !== "done") {
         await logPhaseUsage(
           runtime,
           workerId,
           context,
           task.input.jobId,
-          "survey",
-          Date.now() - started,
-          "outcome=failed",
-        );
-        await runtime.commit(
-          () => ({
-            status: "terminal",
-            outcome: { status: "failed", error: { message: `survey failed: ${settled.status}` } },
-          }),
-          context,
-        );
-        return;
-      }
-      await logPhaseUsage(
-        runtime,
-        workerId,
-        context,
-        task.input.jobId,
-        "survey",
-        Date.now() - started,
-      );
-      await runtime.commit(
-        () => ({ status: "running", checkpoint: { phase: "sites", done: 0, workerId } }),
-        context,
-      );
-    },
-
-    async sites(task, runtime, context) {
-      const started = Date.now();
-      const { workerId, done } = task.state.checkpoint;
-      const worker = (await runtime.conversation(workerId, context))!;
-      const plan = await runtime.snapshot(PlanDoc, workerId, context);
-      const next = plan?.queue[done];
-      if (next === undefined) {
-        await logPhaseUsage(
-          runtime,
-          workerId,
-          context,
-          task.input.jobId,
-          "sites",
-          Date.now() - started,
-          "queue_exhausted=true",
-        );
-        await runtime.commit(
-          () => ({
-            status: "running",
-            checkpoint: { phase: "review", seen: plan?.queue.length ?? 0, workerId },
-          }),
-          context,
-        );
-        return;
-      }
-      const siteSubmission = await worker.submit(
-        {
-          type: "input",
-          content: sitePrompt(next),
-          requestId: `job:${task.input.jobId}:site:${done}`,
-        },
-        context,
-      );
-      const settled = await siteSubmission.wait(context);
-      if (settled.status !== "done") {
-        await logPhaseUsage(
-          runtime,
-          workerId,
-          context,
-          task.input.jobId,
-          `site:${done}`,
+          `pass:${passNumber}`,
           Date.now() - started,
           "outcome=failed",
         );
@@ -512,7 +409,49 @@ export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, Resear
             status: "terminal",
             outcome: {
               status: "failed",
-              error: { message: `site ${done} failed: ${settled.status}` },
+              error: { message: `pass ${passNumber} failed: ${settled.status}` },
+            },
+          }),
+          context,
+        );
+        return;
+      }
+      const report = await runtime.snapshot(ReportDoc, workerId, context);
+      if (report !== undefined && report.writtenAt !== "") {
+        await logPhaseUsage(
+          runtime,
+          workerId,
+          context,
+          task.input.jobId,
+          `pass:${passNumber}`,
+          Date.now() - started,
+          `report_chars=${report.synthesis.length}`,
+        );
+        await runtime.commit(
+          () => ({
+            status: "terminal",
+            outcome: { status: "completed", result: report.synthesis },
+          }),
+          context,
+        );
+        return;
+      }
+      if (lastPass) {
+        await logPhaseUsage(
+          runtime,
+          workerId,
+          context,
+          task.input.jobId,
+          `pass:${passNumber}`,
+          Date.now() - started,
+          "outcome=no_report",
+        );
+        await runtime.commit(
+          () => ({
+            status: "terminal",
+            outcome: {
+              status: "failed",
+              error: { message: `no report after ${maxPasses} passes` },
             },
           }),
           context,
@@ -524,125 +463,13 @@ export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, Resear
         workerId,
         context,
         task.input.jobId,
-        `site:${done}`,
+        `pass:${passNumber}`,
         Date.now() - started,
-      );
-      await runtime.commit(
-        () => ({ status: "running", checkpoint: { phase: "sites", done: done + 1, workerId } }),
-        context,
-      );
-    },
-
-    async review(task, runtime, context) {
-      const started = Date.now();
-      const { workerId, seen } = task.state.checkpoint;
-      const worker = (await runtime.conversation(workerId, context))!;
-      const reviewSubmission = await worker.submit(
-        {
-          type: "input",
-          content: reviewPrompt(task.input.topic),
-          requestId: `job:${task.input.jobId}:review`,
-        },
-        context,
-      );
-      const settled = await reviewSubmission.wait(context);
-      if (settled.status !== "done") {
-        await logPhaseUsage(
-          runtime,
-          workerId,
-          context,
-          task.input.jobId,
-          "review",
-          Date.now() - started,
-          "outcome=failed",
-        );
-        await runtime.commit(
-          () => ({
-            status: "terminal",
-            outcome: { status: "failed", error: { message: `review failed: ${settled.status}` } },
-          }),
-          context,
-        );
-        return;
-      }
-      const plan = await runtime.snapshot(PlanDoc, workerId, context);
-      const queueLength = plan?.queue.length ?? 0;
-      if (queueLength > seen) {
-        await logPhaseUsage(
-          runtime,
-          workerId,
-          context,
-          task.input.jobId,
-          "review",
-          Date.now() - started,
-          `loopback=true seen=${seen}`,
-        );
-        await runtime.commit(
-          () => ({ status: "running", checkpoint: { phase: "sites", done: seen, workerId } }),
-          context,
-        );
-        return;
-      }
-      await logPhaseUsage(
-        runtime,
-        workerId,
-        context,
-        task.input.jobId,
-        "review",
-        Date.now() - started,
-      );
-      await runtime.commit(
-        () => ({ status: "running", checkpoint: { phase: "final", workerId } }),
-        context,
-      );
-    },
-
-    async final(task, runtime, context) {
-      const started = Date.now();
-      const { workerId } = task.state.checkpoint;
-      const worker = (await runtime.conversation(workerId, context))!;
-      const finalSubmission = await worker.submit(
-        {
-          type: "input",
-          content: finalPrompt(task.input.topic),
-          requestId: `job:${task.input.jobId}:final`,
-        },
-        context,
-      );
-      const settled = await finalSubmission.wait(context);
-      if (settled.status !== "done") {
-        await logPhaseUsage(
-          runtime,
-          workerId,
-          context,
-          task.input.jobId,
-          "final",
-          Date.now() - started,
-          "outcome=failed",
-        );
-        await runtime.commit(
-          () => ({
-            status: "terminal",
-            outcome: { status: "failed", error: { message: `final failed: ${settled.status}` } },
-          }),
-          context,
-        );
-        return;
-      }
-      const report = await runtime.snapshot(ReportDoc, workerId, context);
-      await logPhaseUsage(
-        runtime,
-        workerId,
-        context,
-        task.input.jobId,
-        "final",
-        Date.now() - started,
-        `report_chars=${report?.synthesis.length ?? 0}`,
       );
       await runtime.commit(
         () => ({
-          status: "terminal",
-          outcome: { status: "completed", result: report?.synthesis ?? "" },
+          status: "running",
+          checkpoint: { phase: "run", pass: passNumber, workerId },
         }),
         context,
       );

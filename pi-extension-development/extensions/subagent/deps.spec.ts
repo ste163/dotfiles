@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { test } from "node:test";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
+import {
+  defaultDeps,
+  makeProbe,
+  wrapNodeSpawn,
+  type NodeSpawn,
+  type SpawnFn,
+  type TcpConnect,
+} from "./deps.ts";
+
+interface SpawnCall {
+  command: string;
+  args: readonly string[];
+  options: SpawnOptions;
+}
+
+interface FakeChild {
+  child: ChildProcess;
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  proc: EventEmitter;
+  killed: (NodeJS.Signals | undefined)[];
+  calls: SpawnCall[];
+}
+
+/**
+ * ChildProcess-shaped double built on EventEmitters: no process is started,
+ * no stream is opened, so the spawn wrapper is exercised entirely in memory.
+ */
+function createFakeChild(streams: "pipes" | "none" = "pipes"): FakeChild {
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const proc = new EventEmitter();
+  const killed: (NodeJS.Signals | undefined)[] = [];
+  const calls: SpawnCall[] = [];
+  const fake = {
+    stdout: streams === "none" ? null : stdout,
+    stderr: streams === "none" ? null : stderr,
+    on: (event: string, callback: (...args: unknown[]) => void) => proc.on(event, callback),
+    kill: (signal?: NodeJS.Signals) => {
+      killed.push(signal);
+      return true;
+    },
+  };
+  return { child: fake as unknown as ChildProcess, stdout, stderr, proc, killed, calls };
+}
+
+/**
+ * TCP connector doubles that capture nothing from a test closure, so they
+ * live at module scope and are created once for the whole file.
+ */
+const connectRefused: TcpConnect = (_host, _port, _timeoutMs, onOutcome) => {
+  queueMicrotask(() => onOutcome({ ok: false, error: "connect ECONNREFUSED" }));
+  return { destroy() {} };
+};
+
+const connectTimeout: TcpConnect = (_host, _port, _timeoutMs, onOutcome) => {
+  queueMicrotask(() => onOutcome({ ok: false, error: "probe timeout" }));
+  return { destroy() {} };
+};
+
+function makeSpawn(fake: FakeChild): { spawnImpl: NodeSpawn; spawnFn: SpawnFn } {
+  const spawnImpl: NodeSpawn = (command, args, options) => {
+    fake.calls.push({ command, args, options });
+    return fake.child;
+  };
+  return { spawnImpl, spawnFn: wrapNodeSpawn(spawnImpl) };
+}
+
+test("wrapNodeSpawn returns a spawn function", () => {
+  const spawnFn = wrapNodeSpawn();
+  assert.equal(typeof spawnFn, "function");
+});
+
+test("makeProbe reports ok for a live endpoint", async () => {
+  const calls: { host: string; port: number; timeoutMs: number }[] = [];
+  const connect: TcpConnect = (host, port, timeoutMs, onOutcome) => {
+    calls.push({ host, port, timeoutMs });
+    onOutcome({ ok: true });
+    return { destroy() {} };
+  };
+
+  const result = await makeProbe(connect)("steamdeck.local", 8080, 40);
+
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { host: "steamdeck.local", port: 8080, timeoutMs: 40 });
+});
+
+test("makeProbe reports the failure text of a refused connection", async () => {
+  const result = await makeProbe(connectRefused)("steamdeck.local", 8080, 40);
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "connect ECONNREFUSED");
+});
+
+test("makeProbe reports the failure text of a timed-out connection", async () => {
+  const result = await makeProbe(connectTimeout)("steamdeck.local", 8080, 40);
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "probe timeout");
+});
+
+test("makeProbe defaults to the real TCP connector", () => {
+  assert.equal(typeof makeProbe(), "function");
+});
+
+test("defaultDeps carries the box model default, probe, and worker prompt", () => {
+  assert.equal(defaultDeps.config.model, "steambox/swift-1.5-iq3_xxs");
+  assert.equal(defaultDeps.config.probeHost, "steamdeck.local");
+  assert.ok(defaultDeps.workerPromptPath.endsWith("worker.md"));
+  assert.equal(typeof defaultDeps.cwd, "string");
+});
+
+test("spawn wrapper calls spawn with the worker stdio and cwd", () => {
+  const fake = createFakeChild();
+  const { spawnFn } = makeSpawn(fake);
+
+  spawnFn("pi", ["--mode", "json", "-p"], { cwd: "/work/repo" });
+
+  assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0]?.command, "pi");
+  assert.deepEqual(fake.calls[0]?.args, ["--mode", "json", "-p"]);
+  assert.deepEqual(fake.calls[0]?.options, {
+    cwd: "/work/repo",
+    shell: false,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+});
+
+test("stdout and stderr chunks reach the callbacks as strings", () => {
+  const fake = createFakeChild();
+  const { spawnFn } = makeSpawn(fake);
+  const proc = spawnFn("pi", [], { cwd: "/work/repo" });
+
+  const out: string[] = [];
+  const err: string[] = [];
+  proc.onStdout((chunk) => out.push(chunk));
+  proc.onStderr((chunk) => err.push(chunk));
+
+  fake.stdout.emit("data", Buffer.from('{"type":"message_end"}\n'));
+  fake.stderr.emit("data", Buffer.from("warning: noisy\n"));
+
+  assert.deepEqual(out, ['{"type":"message_end"}\n']);
+  assert.deepEqual(err, ["warning: noisy\n"]);
+});
+
+test("close and error events reach the callbacks", () => {
+  const fake = createFakeChild();
+  const { spawnFn } = makeSpawn(fake);
+  const proc = spawnFn("pi", [], { cwd: "/work/repo" });
+
+  const closes: [number | null, string | null][] = [];
+  const errors: string[] = [];
+  proc.onClose((code, signal) => closes.push([code, signal]));
+  proc.onError((error) => errors.push(error.message));
+
+  fake.proc.emit("close", 7, "SIGTERM");
+  fake.proc.emit("error", new Error("ENOENT pi"));
+
+  assert.deepEqual(closes, [[7, "SIGTERM"]]);
+  assert.deepEqual(errors, ["ENOENT pi"]);
+});
+
+test("kill forwards the signal to the child", () => {
+  const fake = createFakeChild();
+  const { spawnFn } = makeSpawn(fake);
+  const proc = spawnFn("pi", [], { cwd: "/work/repo" });
+
+  assert.equal(proc.kill("SIGKILL"), true);
+  assert.deepEqual(fake.killed, ["SIGKILL"]);
+});
+
+test("stdio-less children never reach the stream callbacks", () => {
+  const fake = createFakeChild("none");
+  const { spawnFn } = makeSpawn(fake);
+  const proc = spawnFn("pi", [], { cwd: "/work/repo" });
+
+  const out: string[] = [];
+  const err: string[] = [];
+  proc.onStdout((chunk) => out.push(chunk));
+  proc.onStderr((chunk) => err.push(chunk));
+
+  fake.proc.emit("close", 0, null);
+
+  assert.deepEqual(out, []);
+  assert.deepEqual(err, []);
+});

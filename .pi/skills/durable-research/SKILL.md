@@ -24,8 +24,15 @@ need to do" — do NOT web-search inline for this. Use the durable researcher:
    accurately, and keep the file path visible. Unresolved questions are
    listed in the report — surface them honestly.
 
-The researcher does its own searching, fetching, and synthesis. Never do the
-web research inline in this session for tasks that fit this shape.
+Two modes:
+- `mode: "light"` (default): a conversational quick lookup — one bounded
+  pass, up to 2 searches and 2 fetches, short report, ~1-3 minutes. Use for
+  ordinary questions; the user can push back afterwards.
+- `mode: "deep"`: thorough multi-pass research for "research this deeply",
+  "while I do something else", multi-site synthesis tasks. Takes 7-15
+  minutes and blocks chat while it runs.
+
+Pick light unless the user asks for depth explicitly.
 
 ## Bugs found in the researcher
 

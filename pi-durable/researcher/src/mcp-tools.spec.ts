@@ -14,7 +14,7 @@ import {
   type McpToolsDeps,
   type ReportFiles,
 } from "./mcp-tools.ts";
-import { JobsDoc, PlanDoc, ReportDoc, ResearchJob, type JobEntry } from "./research.ts";
+import { JobsDoc, ReportDoc, ResearchJob, type JobEntry } from "./research.ts";
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -37,16 +37,10 @@ test("reportPath joins the reports dir with the slug", () => {
   );
 });
 
-test("describePhase covers every phase and terminal state", () => {
-  assert.equal(describePhase("terminal", "final", 3), "done");
-  assert.equal(
-    describePhase("running", "survey", undefined),
-    "survey: building the site queue from search snippets",
-  );
-  assert.equal(describePhase("running", "sites", 3), "researching: 3 sites done");
-  assert.equal(describePhase("running", "sites", undefined), "researching: 0 sites done");
-  assert.equal(describePhase("running", "review", undefined), "review: chasing open questions");
-  assert.equal(describePhase("running", "final", undefined), "final: writing the report");
+test("describePhase covers pass states and terminal state", () => {
+  assert.equal(describePhase("terminal", "run", 3), "done");
+  assert.equal(describePhase("running", "run", 2), "researching: pass 2");
+  assert.equal(describePhase("running", "run", undefined), "researching: pass 0");
   assert.equal(describePhase("running", "weird", undefined), "weird");
   assert.equal(describePhase("running", undefined, undefined), "unknown");
 });
@@ -160,9 +154,10 @@ test("research_submit blocks until the job completes and returns the report", as
       await change({
         createTask: async (task, input) => {
           assert.equal(task, ResearchJob);
-          const parsed = input as { jobId: string; topic: string };
+          const parsed = input as { jobId: string; topic: string; mode: string };
           assert.equal(parsed.jobId, "job-uuid");
           assert.equal(parsed.topic, "topic");
+          assert.equal(parsed.mode, "light");
           return 7;
         },
         doc: async () => ({ jobs: jobsState }),
@@ -180,6 +175,7 @@ test("research_submit blocks until the job completes and returns the report", as
       state: { status: "terminal", outcome: { status: "completed", result: "SYNTH" } },
     }),
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const files: ReportFiles = {
     writeFile: async (path, content) => {
@@ -235,6 +231,7 @@ test("research_submit waits through pending states before returning", async () =
       return { state };
     },
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   const files: ReportFiles = {
@@ -271,6 +268,7 @@ test("research_submit surfaces a failed job instead of hanging", async () => {
       },
     }),
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
@@ -287,13 +285,13 @@ test("research_status reports unknown jobs and live phases", async () => {
     commit: async () => undefined,
     snapshot: async (token) => {
       if (token === JobsDoc) return { jobs: { known: entry } };
-      if (token === PlanDoc) return { queue: [{ site: "S", question: "q" }], openQuestions: ["o"] };
       return undefined;
     },
     getTask: async () => ({
-      state: { status: "running", checkpoint: { phase: "sites", done: 2 } },
+      state: { status: "running", checkpoint: { phase: "run", pass: 2 } },
     }),
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
@@ -304,11 +302,10 @@ test("research_status reports unknown jobs and live phases", async () => {
   assert.ok(missing.content[0]?.text.includes("No research job"));
 
   const live = await status.cb({ jobId: "known" }, liveSignal());
-  assert.ok(live.content[0]?.text.includes("researching: 2 sites done"));
-  assert.ok(live.content[0]?.text.includes("Queue: 1 sites, 1 open questions"));
+  assert.ok(live.content[0]?.text.includes("researching: pass 2"));
 });
 
-test("research_status works without a worker or plan", async () => {
+test("research_status works without a worker", async () => {
   const harness: FakeHarness = {
     commit: async () => undefined,
     snapshot: async (token) => {
@@ -316,8 +313,11 @@ test("research_status works without a worker or plan", async () => {
         return { jobs: { known: { taskId: 7, topic: "topic", createdAt: 0 } } };
       return undefined;
     },
-    getTask: async () => ({ state: { status: "terminal", checkpoint: { phase: "final" } } }),
+    getTask: async () => ({
+      state: { status: "terminal", outcome: { status: "completed", result: "r" } },
+    }),
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
@@ -342,6 +342,7 @@ test("research_status survives terminal, failed, and missing task states", async
     },
     getTask: async () => (state === undefined ? undefined : { state }),
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
@@ -373,6 +374,7 @@ test("research_report covers missing jobs, missing workers, and missing reports"
     },
     getTask: async () => undefined,
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
@@ -421,6 +423,7 @@ test("research_report writes the full report file and returns the bounded summar
     },
     getTask: async () => undefined,
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness, files));
@@ -445,6 +448,7 @@ test("registerResearchTools registers all four tools", () => {
     snapshot: async () => undefined,
     getTask: async () => undefined,
     root: async () => undefined,
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
@@ -504,6 +508,7 @@ test("research_submit aborts the worker when the request is cancelled", async ()
     },
     getTask: async () => ({ state: { status: "running", checkpoint: { phase: "sites" } } }),
     root: async () => undefined,
+    resume: async () => undefined,
     conversation: async () => ({
       abort: async () => {
         aborts.push(1);
@@ -543,6 +548,7 @@ test("research_submit ensures the root conversation exists before creating the t
     root: async () => {
       events.push("root");
     },
+    resume: async () => undefined,
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));

@@ -93,6 +93,24 @@ that happens before code is considered done.
   spawned by pi as an MCP stdio server (`.pi/mcp.json`). It is not a pi
   extension and is not bridged by install.sh.
 
+- `pi-durable/deep-task/`: plan-only for now (IMPLEMENTATION.md, no code).
+
+## Subagent delegation
+
+- The `delegate` tool (subagent extension) is used ONLY when the user
+  explicitly says to delegate a task and not write directly (or the same
+  intent in other words). There is no auto-detection of model availability;
+  only the user can start delegation.
+- From then on, all edit/write mutations for the task — and bash that serves
+  them — go through `delegate`. Reads stay local to the orchestrator.
+- The orchestrator sends a thorough free-form plan with every delegated
+  task: ordered steps, exact files, constraints, stop conditions. The
+  subagent executes the plan and does not improvise.
+- On a stop report from the subagent, the orchestrator resolves it locally
+  when possible (a follow-up delegate call with the new instruction) and
+  stops to ask the user only when the decision is the user's to make. Never
+  improvise around a stop report.
+
 ## Other
 
 - .pi-lens/config.json -> ~/.pi-lens/config.json (only tracked item there).

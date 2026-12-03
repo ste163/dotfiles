@@ -19,7 +19,6 @@ import { z } from "zod";
 import {
   DEFAULT_WORKER_MODEL,
   JobsDoc,
-  PlanDoc,
   ReportDoc,
   ResearchJob,
   type ReportState,
@@ -66,18 +65,12 @@ export function reportPath(homeDir: string, topic: string): string {
 export function describePhase(
   status: string,
   phase: string | undefined,
-  done: number | undefined,
+  pass: number | undefined,
 ): string {
   if (status === "terminal") return "done";
   switch (phase) {
-    case "survey":
-      return "survey: building the site queue from search snippets";
-    case "sites":
-      return `researching: ${done ?? 0} sites done`;
-    case "review":
-      return "review: chasing open questions";
-    case "final":
-      return "final: writing the report";
+    case "run":
+      return `researching: pass ${pass ?? 0}`;
     default:
       return phase ?? "unknown";
   }
@@ -127,9 +120,15 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
       title: "Start research",
       description:
         "Start a durable background research job on the given topic and block until it completes, returning the report. Pi's chat freezes while the job runs: the model is used exclusively by the researcher until the result comes back. research_status/research_report recover jobs across sessions.",
-      inputSchema: { topic: z.string().describe("The research topic") },
+      inputSchema: {
+        topic: z.string().describe("The research topic"),
+        mode: z
+          .enum(["light", "deep"])
+          .default("light")
+          .describe("light = one fast bounded pass; deep = thorough multi-pass research"),
+      },
     },
-    async ({ topic }, extra) => {
+    async ({ topic, mode }, extra) => {
       const jobId = uuid();
       let taskId = 0;
       const signal: AbortSignal = extra.signal;
@@ -139,7 +138,7 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
       await deps.harness.commit(async (tx) => {
         const created = await tx.createTask(
           ResearchJob,
-          { jobId, topic, model: DEFAULT_WORKER_MODEL },
+          { jobId, topic, model: DEFAULT_WORKER_MODEL, mode: mode ?? "light" },
           {
             ownership: { kind: "conversation" },
             conversationId: ROOT_CONVERSATION_ID,
@@ -150,6 +149,10 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
         const jobs = await tx.doc(JobsDoc);
         jobs.jobs[jobId] = { taskId: created, topic, createdAt: now() };
       }, BACKGROUND_CONTEXT);
+
+      // Arm the scheduler: a newly created background task stays pending until
+      // resume() wakes it. Boot deliberately never resumes (see main.ts).
+      deps.harness.resume();
 
       // Block until the job settles: pi waits on this call, so its chat is
       // frozen and the worker has the model exclusively. The per-request
@@ -267,7 +270,7 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
       const state = record?.state as
         | {
             status: string;
-            checkpoint?: { phase?: string; done?: number };
+            checkpoint?: { phase?: string; pass?: number };
             outcome?: { status: string; error?: { message?: string } };
           }
         | undefined;
@@ -282,22 +285,10 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
         phase = describePhase(
           state?.status ?? "unknown",
           state?.checkpoint?.phase,
-          state?.checkpoint?.done,
+          state?.checkpoint?.pass,
         );
       }
-      let planLine = "";
-      if (entry.workerId !== undefined) {
-        const plan = await deps.harness.snapshot(
-          PlanDoc,
-          entry.workerId as ConversationId,
-          BACKGROUND_CONTEXT,
-        );
-        planLine =
-          plan === undefined
-            ? ""
-            : `\nQueue: ${plan.queue.length} sites, ${plan.openQuestions.length} open questions`;
-      }
-      return toolText(`Job ${jobId} on "${entry.topic}": ${phase}${planLine}`);
+      return toolText(`Job ${jobId} on "${entry.topic}": ${phase}`);
     },
   );
 

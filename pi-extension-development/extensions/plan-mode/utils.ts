@@ -160,6 +160,12 @@ interface SectionMatch {
   content: string;
 }
 
+/**
+ * Start offset of a plan header match. A RegExp match always carries a
+ * defined index, so the offset needs no fallback.
+ */
+const matchIndex = (match: RegExpMatchArray): number => match.index as number;
+
 /** Returns the text between a section heading and the next heading. */
 const findSection = (text: string, name: PlanSection): SectionMatch | null => {
   const header = text.match(SECTION_PATTERNS[name]);
@@ -180,8 +186,9 @@ const parseFileEntries = (filesSection: string): FileEntry[] =>
     const stripped = line.replace(/^(?:[ \t]*[-*+][ \t]+)+/, "").trim();
     if (!stripped) return [];
 
-    const pathMatch = stripped.match(PATH_PATTERN);
-    if (!pathMatch) return [];
+    // SAFETY: PATH_PATTERN matches any non-empty trimmed line and `stripped`
+    // is non-empty above, so the match is never null.
+    const pathMatch = stripped.match(PATH_PATTERN) as RegExpMatchArray;
     const path = pathMatch[0] as string;
     const rest = stripped.slice(path.length);
 
@@ -201,7 +208,7 @@ const parseFileEntries = (filesSection: string): FileEntry[] =>
 export const extractTodoItems = (message: string): TodoItem[] => {
   const planHeader = message.match(PLAN_HEADER_PATTERN);
   if (!planHeader) return [];
-  const afterPlan = message.slice((planHeader.index ?? 0) + planHeader[0].length);
+  const afterPlan = message.slice(matchIndex(planHeader) + planHeader[0].length);
   const files = findSection(afterPlan, "Files");
   if (!files) return [];
   return parseFileEntries(files.content).map((entry, index) => ({
@@ -219,7 +226,7 @@ export const extractTodoItems = (message: string): TodoItem[] => {
 export const hasOpenQuestions = (message: string): boolean => {
   const planHeader = message.match(PLAN_HEADER_PATTERN);
   if (!planHeader) return false;
-  const afterPlan = message.slice((planHeader.index ?? 0) + planHeader[0].length);
+  const afterPlan = message.slice(matchIndex(planHeader) + planHeader[0].length);
   const questions = findSection(afterPlan, "Questions");
   if (!questions) return false;
   return NUMBERED_ITEM_PATTERN.test(questions.content);
@@ -233,7 +240,7 @@ export const hasOpenQuestions = (message: string): boolean => {
 export const planFormatIssue = (message: string): string | null => {
   const planHeader = message.match(PLAN_HEADER_PATTERN);
   if (!planHeader) return "missing a '# Plan' header line at the end of the response";
-  const afterPlan = message.slice((planHeader.index ?? 0) + planHeader[0].length);
+  const afterPlan = message.slice(matchIndex(planHeader) + planHeader[0].length);
   for (const name of ["Reasoning", "Files", "Implementation"] as const) {
     if (!findSection(afterPlan, name)) return `missing a '## ${name}' section`;
   }
