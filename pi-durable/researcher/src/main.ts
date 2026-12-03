@@ -20,6 +20,7 @@ import {
   type OpenHarnessDeps,
 } from "./harness.ts";
 import { registerResearchTools } from "./mcp-tools.ts";
+import { setResearchLogger } from "./research.ts";
 import { createOllamaHttp, createWebApi, type FetchLike, type WebApi } from "./web.ts";
 
 export interface LockDeps {
@@ -63,6 +64,15 @@ export function acquireLock(deps: LockDeps, pid: number): "acquired" | "held" {
   return "acquired";
 }
 
+/**
+ * The production MCP server. Declares the logging capability so
+ * sendLoggingMessage notifications reach pi and land in mcp.log even when
+ * the client does not negotiate logging itself.
+ */
+export function createResearchServer(): McpServer {
+  return new McpServer({ name: "researcher", version: "0.1.0" }, { capabilities: { logging: {} } });
+}
+
 export function releaseLock(deps: LockDeps): void {
   deps.remove();
 }
@@ -78,6 +88,8 @@ export async function buildProductionHarness(
 }
 
 export async function run(deps: MainDeps): Promise<void> {
+  deps.dirs.mkdir(durableDirPath(deps.homeDir));
+
   const lock = acquireLock(deps.lock, process.pid);
   if (lock === "held") {
     throw new Error(
@@ -85,14 +97,19 @@ export async function run(deps: MainDeps): Promise<void> {
     );
   }
 
-  deps.dirs.mkdir(durableDirPath(deps.homeDir));
-
   const web = deps.web ?? createWebApi(createOllamaHttp(deps.fetchFn));
   const harness = await deps.buildHarness(web, researchDbPath(deps.homeDir));
-  harness.resume();
+  // No auto-resume: a job interrupted by process death stays frozen at its
+  // checkpoint until pi's LLM explicitly calls research_resume. Nothing
+  // touches the model on boot.
 
-  const server = deps.buildServer?.() ?? new McpServer({ name: "researcher", version: "0.1.0" });
+  const server = deps.buildServer?.() ?? createResearchServer();
   registerResearchTools(server, { harness, homeDir: deps.homeDir });
+
+  // Stream phase/tool metrics to pi's MCP log channel (mcp.log) in real time.
+  setResearchLogger((message: string) => {
+    void server.sendLoggingMessage({ level: "info", logger: "research", data: message });
+  });
 
   const transport = deps.transport ?? new StdioServerTransport();
   await server.connect(transport);
@@ -101,6 +118,7 @@ export async function run(deps: MainDeps): Promise<void> {
   const shutdown = async (): Promise<void> => {
     if (closing) return;
     closing = true;
+    setResearchLogger(undefined);
     await server.close();
     await harness.close(BACKGROUND_CONTEXT);
     releaseLock(deps.lock);

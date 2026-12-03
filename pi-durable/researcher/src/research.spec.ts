@@ -6,18 +6,21 @@ import type {
   TaskId,
   TaskRuntime,
 } from "@earendil-works/pi-durable";
+import { UsageDoc } from "@earendil-works/pi-durable";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   DEFAULT_WORKER_MODEL,
   finalPrompt,
   formatSearchResults,
+  MAX_PLAN_SITES,
   MAX_WORKER_TURNS,
   PlanDoc,
   ReportDoc,
   ResearchJob,
   researchExtension,
   reviewPrompt,
+  setResearchLogger,
   sitePrompt,
   surveyPrompt,
   workerAgent,
@@ -41,9 +44,13 @@ const fakeWeb: WebApi = {
 test("prompts carry the topic and phase rules", () => {
   assert.ok(surveyPrompt("topic").includes("topic"));
   assert.ok(surveyPrompt("topic").includes("record_plan"));
+  assert.ok(surveyPrompt("topic").includes("at most 6 sites"));
+  assert.ok(surveyPrompt("topic").includes("dedupe"));
+  assert.ok(surveyPrompt("topic").includes("snippet alone"));
   assert.ok(sitePrompt({ site: "S", url: "https://x", question: "q?" }).includes("https://x"));
   assert.ok(sitePrompt({ site: "S", question: "q?" }).includes("one narrow search"));
   assert.ok(reviewPrompt("topic").includes("open questions"));
+  assert.ok(reviewPrompt("topic").includes("at most 3 NEW entries"));
   assert.ok(finalPrompt("topic").includes("record_report"));
 });
 
@@ -85,6 +92,27 @@ test("researchExtension installs the five worker tools and the job task", () => 
     "search_web",
   ]);
   assert.deepEqual(extension.tasks, [ResearchJob]);
+});
+
+test("record_plan clamps the queue to MAX_PLAN_SITES", async () => {
+  const plan = { queue: [] as unknown[], openQuestions: [] as string[] };
+  const api = {
+    conversationId: 1,
+    commit: async (change: (tx: never) => unknown) => {
+      await change({ doc: async () => plan } as never);
+    },
+  };
+  const extension = researchExtension(fakeWeb);
+  const tool = extension.tools?.find((candidate) => candidate.name === "record_plan");
+  assert.ok(tool !== undefined);
+  const queue = Array.from({ length: 8 }, (_, index) => ({
+    site: `S${index}`,
+    question: "q",
+  }));
+  const execute = tool.execute as (args: unknown, api: never, context: Context) => Promise<unknown>;
+  await execute({ queue, openQuestions: ["o"] }, api as never, BACKGROUND_CONTEXT);
+  assert.equal(plan.queue.length, MAX_PLAN_SITES);
+  assert.deepEqual(plan.openQuestions, ["o"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -153,56 +181,104 @@ async function runPhase(
   plan: unknown,
   report: unknown,
   settled: Settled,
-): Promise<{ commits: unknown[]; worker: FakeWorker }> {
-  const worker: FakeWorker = {
-    submitted: [],
-    settled,
-    submit: async (draft) => {
-      worker.submitted.push({ content: draft.content, requestId: draft.requestId });
-      return { wait: async () => settled };
-    },
-  };
-  const commits: unknown[] = [];
-  const runtime = {
-    commits,
-    plan,
-    report,
-    settled,
-    worker,
-    conversations: [] as number[],
-  } as FakeRuntime;
+): Promise<{ commits: unknown[]; worker: FakeWorker; logs: string[] }> {
+  const logs: string[] = [];
+  setResearchLogger((message) => logs.push(message));
+  try {
+    const worker: FakeWorker = {
+      submitted: [],
+      settled,
+      submit: async (draft) => {
+        worker.submitted.push({ content: draft.content, requestId: draft.requestId });
+        return { wait: async () => settled };
+      },
+    };
+    const commits: unknown[] = [];
+    const runtime = {
+      commits,
+      plan,
+      report,
+      settled,
+      worker,
+      conversations: [] as number[],
+    } as FakeRuntime;
 
-  const fakeRuntime = {
-    conversation: async (id: number) => {
-      runtime.conversations.push(id);
-      return worker as unknown as Conversation;
-    },
-    snapshot: async (token: unknown, ..._rest: unknown[]) => {
-      if (token === PlanDoc) return runtime.plan;
-      if (token === ReportDoc) return runtime.report;
-      return undefined;
-    },
-    commit: async (change: (tx: FakeTx, current: unknown) => unknown) => {
-      commits.push(await change(emptyJobsTx(), undefined));
-    },
-  };
+    const fakeRuntime = {
+      conversation: async (id: number) => {
+        runtime.conversations.push(id);
+        return worker as unknown as Conversation;
+      },
+      snapshot: async (token: unknown, ..._rest: unknown[]) => {
+        if (token === PlanDoc) return runtime.plan;
+        if (token === ReportDoc) return runtime.report;
+        if (token === UsageDoc)
+          return { models: { "steambox/swift-1.5-iq3_xxs": { input: 10, output: 5 } }, tools: {} };
+        return undefined;
+      },
+      commit: async (change: (tx: FakeTx, current: unknown) => unknown) => {
+        commits.push(await change(emptyJobsTx(), undefined));
+      },
+    };
 
-  const phases = ResearchJob.definition.phases;
-  const task = castTask(checkpoint);
-  await phases[phase](
-    task as never,
-    fakeRuntime as never as TaskRuntime<
-      ResearchJobInput,
-      ResearchJobState,
-      ResearchJobResult,
-      object
-    >,
-    BACKGROUND_CONTEXT,
-  );
-  return { commits, worker };
+    const phases = ResearchJob.definition.phases;
+    const task = castTask(checkpoint);
+    await phases[phase](
+      task as never,
+      fakeRuntime as never as TaskRuntime<
+        ResearchJobInput,
+        ResearchJobState,
+        ResearchJobResult,
+        object
+      >,
+      BACKGROUND_CONTEXT,
+    );
+    return { commits, worker, logs };
+  } finally {
+    setResearchLogger(undefined);
+  }
 }
 
 const PLAN = { queue: [SITE], openQuestions: ["open q"] };
+
+test("phases log timing and token metrics", async () => {
+  const result = await runPhase("survey", { phase: "survey" }, PLAN, undefined, { status: "done" });
+  const line = result.logs.find((entry) => entry.includes("phase=survey"));
+  assert.ok(line !== undefined);
+  assert.ok(line.includes("job=job"));
+  assert.ok(/elapsed_ms=\d+/.test(line));
+  assert.ok(line.includes("tokens_in=10"));
+  assert.ok(line.includes("tokens_out=5"));
+});
+
+test("search_web and fetch_page tools log their timing", async () => {
+  const logs: string[] = [];
+  setResearchLogger((message) => logs.push(message));
+  try {
+    const extension = researchExtension(fakeWeb);
+    const search = extension.tools?.find((tool) => tool.name === "search_web");
+    assert.ok(search !== undefined);
+    const executeSearch = search.execute as (
+      args: unknown,
+      api: never,
+      context: Context,
+    ) => Promise<unknown>;
+    await executeSearch({ query: "q" }, {} as never, BACKGROUND_CONTEXT);
+
+    const fetch = extension.tools?.find((tool) => tool.name === "fetch_page");
+    assert.ok(fetch !== undefined);
+    const executeFetch = fetch.execute as (
+      args: unknown,
+      api: never,
+      context: Context,
+    ) => Promise<unknown>;
+    await executeFetch({ url: "https://x" }, {} as never, BACKGROUND_CONTEXT);
+
+    assert.ok(logs.some((line) => /tool=search_web ms=\d+ results=\d+/.test(line)));
+    assert.ok(logs.some((line) => /tool=fetch_page ms=\d+ chars=\d+/.test(line)));
+  } finally {
+    setResearchLogger(undefined);
+  }
+});
 
 test("survey phase creates the worker, submits the survey prompt, and advances to sites", async () => {
   const result = await runPhase("survey", { phase: "survey" }, PLAN, undefined, { status: "done" });

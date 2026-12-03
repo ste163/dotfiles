@@ -38,6 +38,12 @@ const genericPostJson = (handler: (url: string, body: unknown) => Promise<unknow
   postJson: async <T>(url: string, body: unknown): Promise<T> => (await handler(url, body)) as T,
 });
 
+test("OLLAMA_BASE_URL defaults to the Mac's local Ollama", () => {
+  // Regression: the web backend must not drift off localhost — the box runs
+  // strata only, so search/fetch always comes from this machine's Ollama.
+  assert.equal(OLLAMA_BASE_URL, "http://127.0.0.1:11434");
+});
+
 test("createOllamaHttp posts JSON and parses the response", async () => {
   const calls: RecordedCall[] = [];
   const http = createOllamaHttp(

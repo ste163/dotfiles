@@ -48,7 +48,7 @@ export interface WebApi {
   fetchPage(url: string): Promise<FetchResult>;
 }
 
-export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+export const OLLAMA_BASE_URL = process.env["OLLAMA_BASE_URL"] ?? "http://127.0.0.1:11434";
 export const DEFAULT_MAX_RESULTS = 5;
 
 export function createOllamaHttp(fetchFn: FetchLike): WebHttp {

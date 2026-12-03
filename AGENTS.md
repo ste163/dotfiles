@@ -76,6 +76,8 @@ iterations use `Promise.all`; dependent ones use recursion. Do not disable
 `no-await-in-loop` to work around this.
 - Spec files colocate with the code they test (`index.spec.ts` next to
 `index.ts`), never in a separate test tree.
+- Bug fixes are TDD: write the regression test first and watch it fail on the
+current code, then apply the fix.
 
 ## Dev projects
 

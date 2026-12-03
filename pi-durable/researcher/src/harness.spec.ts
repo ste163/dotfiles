@@ -5,23 +5,23 @@ import { test } from "node:test";
 import { join } from "node:path";
 import {
   BACKGROUND_TOKENS,
+  BASE_URL,
   buildRegistry,
   compactionSettings,
   durableDirPath,
   harnessSettings,
   KEEP_RECENT_TOKENS,
+  MODEL_CONTEXT_WINDOW,
+  MODEL_ID,
+  MODEL_MAX_TOKENS,
+  modelDefinition,
+  modelProvider,
   openHarness,
   pidFilePath,
+  PROVIDER_ID,
   reportsDirPath,
   RESERVE_TOKENS,
   researchDbPath,
-  STEAMBOX_BASE_URL,
-  STEAMBOX_PROVIDER_ID,
-  steamboxProvider,
-  STRATA_CONTEXT_WINDOW,
-  STRATA_MAX_TOKENS,
-  STRATA_MODEL_ID,
-  strataModel,
   type HarnessOpener,
 } from "./harness.ts";
 import type { WebApi } from "./web.ts";
@@ -33,30 +33,44 @@ const fakeWeb: WebApi = {
 
 const fakeStorage = {} as unknown as Storage;
 
-test("strataModel carries the steambox catalog fields", () => {
-  const model = strataModel();
-  assert.equal(model.id, STRATA_MODEL_ID);
-  assert.equal(model.provider, STEAMBOX_PROVIDER_ID);
+test("modelDefinition carries the worker model catalog fields", () => {
+  const model = modelDefinition();
+  assert.equal(model.id, MODEL_ID);
+  assert.equal(model.provider, PROVIDER_ID);
   assert.equal(model.api, "openai-completions");
-  assert.equal(model.baseUrl, STEAMBOX_BASE_URL);
+  assert.equal(model.baseUrl, BASE_URL);
   assert.equal(model.reasoning, true);
-  assert.equal(model.contextWindow, STRATA_CONTEXT_WINDOW);
-  assert.equal(model.maxTokens, STRATA_MAX_TOKENS);
+  assert.equal(model.contextWindow, MODEL_CONTEXT_WINDOW);
+  assert.equal(model.maxTokens, MODEL_MAX_TOKENS);
   assert.deepEqual(model.input, ["text"]);
   assert.equal(model.cost.input, 0);
 });
 
-test("strataModel honors a custom baseUrl", () => {
-  assert.equal(strataModel("http://other:1/v1").baseUrl, "http://other:1/v1");
+test("modelDefinition honors a custom baseUrl", () => {
+  assert.equal(modelDefinition("http://other:1/v1").baseUrl, "http://other:1/v1");
 });
 
-test("steamboxProvider exposes the strata model", () => {
-  const provider = steamboxProvider();
-  assert.equal(provider.id, STEAMBOX_PROVIDER_ID);
-  assert.equal(provider.baseUrl, STEAMBOX_BASE_URL);
+test("modelProvider exposes the worker model", () => {
+  const provider = modelProvider();
+  assert.equal(provider.id, PROVIDER_ID);
+  assert.equal(provider.baseUrl, BASE_URL);
   const models = provider.getModels();
   assert.equal(models.length, 1);
-  assert.equal(models[0]?.id, STRATA_MODEL_ID);
+  assert.equal(models[0]?.id, MODEL_ID);
+});
+
+test("modelProvider resolves keyless auth for the local server", async () => {
+  // Regression: auth resolved to {}, pi-ai reported "No API key for
+  // provider", and every worker run died with model_error.
+  const provider = modelProvider();
+  const resolve = provider.auth?.apiKey?.resolve;
+  assert.ok(resolve !== undefined);
+  const result = await resolve({
+    ctx: { env: async () => undefined, fileExists: async () => false },
+    signal: new AbortController().signal,
+  });
+  assert.equal(result?.auth.apiKey, "ollama");
+  assert.equal(result?.source, PROVIDER_ID);
 });
 
 test("compactionSettings mirrors pi's 80% reserve with background start", () => {
@@ -65,7 +79,7 @@ test("compactionSettings mirrors pi's 80% reserve with background start", () => 
   assert.equal(settings.reserveTokens, RESERVE_TOKENS);
   assert.equal(settings.keepRecentTokens, KEEP_RECENT_TOKENS);
   assert.equal(settings.backgroundTokens, BACKGROUND_TOKENS);
-  const override = settings.modelOverrides?.[`${STEAMBOX_PROVIDER_ID}/${STRATA_MODEL_ID}`];
+  const override = settings.modelOverrides?.[`${PROVIDER_ID}/${MODEL_ID}`];
   assert.deepEqual(override, {
     reserveTokens: RESERVE_TOKENS,
     backgroundTokens: BACKGROUND_TOKENS,

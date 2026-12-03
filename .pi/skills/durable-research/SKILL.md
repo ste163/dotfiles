@@ -26,3 +26,10 @@ need to do" — do NOT web-search inline for this. Use the durable researcher:
 
 The researcher does its own searching, fetching, and synthesis. Never do the
 web research inline in this session for tasks that fit this shape.
+
+## Bugs found in the researcher
+
+When the researcher misbehaves (crash, bad output, wrong file), report the
+symptom to the user. Fixes follow the root AGENTS.md testing rules: a
+regression test is written first and shown failing, then the fix. Never
+silently patch around a bug.

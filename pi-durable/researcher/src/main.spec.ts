@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   acquireLock,
   buildProductionHarness,
+  createResearchServer,
   defaultFs,
   productionDeps,
   releaseLock,
@@ -15,6 +16,7 @@ import {
   type MainFs,
 } from "./main.ts";
 import { durableDirPath, researchDbPath } from "./harness.ts";
+import { researchLog } from "./research.ts";
 import type { FetchLike } from "./web.ts";
 
 const HOME = "/home/x";
@@ -136,6 +138,11 @@ function fakeFetch(): FetchLike {
 
 const fakeOpener = async () => ({ marker: "opener" }) as unknown as Harness;
 
+test("createResearchServer builds an MCP server", () => {
+  const server = createResearchServer();
+  assert.equal(server.server.getClientCapabilities(), undefined);
+});
+
 test("buildProductionHarness opens storage and delegates to the harness factory", async () => {
   const web = { search: async () => [], fetchPage: async () => ({ title: "", content: "" }) };
   const opened: string[] = [];
@@ -164,10 +171,11 @@ interface FakeServer {
   registered: string[];
   closes: number;
   connects: number;
+  logged: { level: string; logger?: string; data: unknown }[];
 }
 
 function fakeServer(): FakeServer {
-  return { registered: [], closes: 0, connects: 0 };
+  return { registered: [], closes: 0, connects: 0, logged: [] };
 }
 
 function buildRunDeps(overrides: Partial<MainDeps> = {}): {
@@ -209,6 +217,9 @@ function buildRunDeps(overrides: Partial<MainDeps> = {}): {
           server.connects += 1;
           await t.connect();
         },
+        sendLoggingMessage: async (params: { level: string; logger?: string; data: unknown }) => {
+          server.logged.push(params);
+        },
       }) as unknown as McpServer,
     transport: {
       connect: async () => {
@@ -231,13 +242,21 @@ test("run acquires the lock, opens the harness, registers tools, and connects", 
     await run(built.deps);
 
     assert.deepEqual(built.lock.writes, [String(process.pid)]);
-    assert.equal(built.harness.resumes, 1);
+    // Boot must NOT auto-resume: frozen jobs wait for research_resume.
+    assert.equal(built.harness.resumes, 0);
     assert.deepEqual(built.server.registered.toSorted(), [
       "research_report",
+      "research_resume",
       "research_status",
       "research_submit",
     ]);
     assert.equal(built.transport.connects, 1);
+
+    // The research logger seam is wired to the MCP logging channel.
+    researchLog("probe line");
+    assert.deepEqual(built.server.logged, [
+      { level: "info", logger: "research", data: "probe line" },
+    ]);
 
     // stdin close triggers shutdown: harness and server close, lock released, exit 0.
     process.stdin.emit("close");
@@ -280,12 +299,28 @@ test("run refuses to start when another process holds the lock", async () => {
   assert.equal(built.harness.resumes, 0);
 });
 
-test("run mkdirs the durable directory", async () => {
+test("run mkdirs the durable directory before writing the pidfile", async () => {
+  // Regression: pidfile write used to precede mkdir, so a first boot died with
+  // ENOENT on a missing durable dir.
+  const events: string[] = [];
   const mkdirs: string[] = [];
+  const lock = fakeLock({});
+  const originalWrite = lock.write;
+  lock.write = (pid: string) => {
+    events.push("lock");
+    originalWrite(pid);
+  };
   const built = buildRunDeps({
-    dirs: { mkdir: (path: string) => mkdirs.push(path) },
+    lock,
+    dirs: {
+      mkdir: (path: string) => {
+        events.push("mkdir");
+        mkdirs.push(path);
+      },
+    },
   });
   await run(built.deps);
   assert.deepEqual(mkdirs, [durableDirPath(HOME)]);
   assert.ok(researchDbPath(HOME).startsWith(durableDirPath(HOME)));
+  assert.deepEqual(events, ["mkdir", "lock"]);
 });

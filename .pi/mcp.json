@@ -5,7 +5,8 @@
       "args": [
         "--experimental-strip-types",
         "~/Github/dotfiles/pi-durable/researcher/src/entry.ts"
-      ]
+      ],
+      "timeout": 3600
     }
   }
 }
