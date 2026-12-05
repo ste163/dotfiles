@@ -14,6 +14,10 @@
       "rm -rf *": "deny",
       "sudo *": "ask"
     },
-    "external_directory": "ask"
+    "external_directory": "ask",
+    "external_directory_read": {
+      "~/.pi/*": "allow",
+      "~/.pi-lens/*": "allow"
+    }
   }
 }

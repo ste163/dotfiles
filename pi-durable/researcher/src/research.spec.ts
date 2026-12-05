@@ -13,7 +13,6 @@ import {
   DEFAULT_WORKER_MODEL,
   formatSearchResults,
   MAX_PASSES,
-  MAX_WORKER_TURNS,
   passPrompt,
   ReportDoc,
   ResearchJob,
@@ -67,7 +66,9 @@ test("workerAgent uses the default worker model and honors overrides", () => {
   const agent = workerAgent();
   assert.deepEqual(agent.model, DEFAULT_WORKER_MODEL);
   assert.equal(agent.instructions, WORKER_INSTRUCTIONS);
-  assert.equal(agent.maxTurns, MAX_WORKER_TURNS);
+  // A durable research run is unbounded: a tool-round ceiling ends the run
+  // `unanswered` with reason `turn_limit`, which fails the whole job.
+  assert.equal(agent.maxTurns, null);
   const custom = workerAgent({ provider: "faux", modelId: "faux-1" });
   assert.deepEqual(custom.model, { provider: "faux", modelId: "faux-1" });
 });

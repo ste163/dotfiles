@@ -172,7 +172,6 @@ Hard rules:
 - When a pass cannot answer everything, say so with the missing points instead of guessing. The next pass continues from your findings.
 - Never paste raw page text into your answers; synthesize into the record tools.`;
 
-export const MAX_WORKER_TURNS = 40;
 export const MAX_PASSES = 3;
 /** Pass ceiling for light mode. */
 export const LIGHT_MAX_PASSES = 2;
@@ -186,7 +185,10 @@ export function workerAgent(model: ModelRef = DEFAULT_WORKER_MODEL): AgentChange
   return {
     model,
     instructions: WORKER_INSTRUCTIONS,
-    maxTurns: MAX_WORKER_TURNS,
+    // No tool-round ceiling: a durable research job runs until it answers. A
+    // ceiling ends the run `unanswered` with reason `turn_limit`, and an
+    // unsettled pass fails the whole job, stranding every recorded finding.
+    maxTurns: null,
   };
 }
 
