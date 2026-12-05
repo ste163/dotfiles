@@ -1,33 +1,41 @@
 /**
- * durable-watch — session-scoped watcher for durable deep-task jobs.
+ * durable-watch — session-scoped watcher for durable agent jobs.
  *
- * A session that submits a deep-task job owns it: the `tool_result` of a
- * successful `task_submit` hands the job UUID to this extension, and from
- * then on the footer shows how many of the session's jobs are still running
- * (with the newest step number). A finished job is pushed to the session as
- * a custom message the moment the poll sees it: `pi.sendMessage` with
- * `deliverAs: "steer"` while a turn is active, and with `triggerTurn: true`
- * when the session is idle, so the agent wakes within one poll interval to
- * pull `task_status` and `task_report` and summarize the result. Every owned
- * job wakes the session exactly once. Nothing is persisted: ownership, alerts
- * and the footer all die with the session.
+ * A session that submits a job owns it: the `tool_result` of a successful
+ * submit (`task_submit` for deep-task, `research_submit` for the researcher)
+ * hands the job UUID to this extension, and from then on the footer shows how
+ * many of the session's jobs are still running, per agent, each with its
+ * newest step number. A finished job is pushed to the session as a custom
+ * message the moment the poll sees it: `pi.sendMessage` with `deliverAs:
+ * "steer"` while a turn is active, and with `triggerTurn: true` when the
+ * session is idle, so the agent wakes within one poll interval to pull its
+ * status and report and summarize the result. Every owned job wakes the
+ * session exactly once. Nothing is persisted: ownership, alerts and the
+ * footer all die with the session.
  */
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { AGENTS, POLL_MS, STATUS_KEY, reportToolName, type AgentDescriptor } from "./config.ts";
+import {
+  AGENTS,
+  POLL_MS,
+  STATUS_KEY,
+  isSubmitTool,
+  reportToolName,
+  type AgentDescriptor,
+} from "./config.ts";
 import { DEFAULT_DEPS, type DurableWatchDeps, type JobRow } from "./deps.ts";
 
 /** tasks.status value that means the job is finished. */
 const TERMINAL_STATUS = "terminal";
 
 /**
- * True for a `task_submit` result, whether the session calls the tool
- * directly or through MCP, where the name carries an `mcp__<server>__`
- * prefix (e.g. `mcp__deep_task__task_submit`).
+ * True when a tool result comes from any watched agent's submit tool, whether
+ * the session calls it directly or through MCP, where the name carries an
+ * `mcp__<server>__` prefix (e.g. `mcp__deep_task__task_submit`).
  */
-export function isSubmitResult(toolName: string): boolean {
-  return toolName === "task_submit" || toolName.endsWith("__task_submit");
+export function isSubmitResult(toolName: string, agents: readonly AgentDescriptor[] = AGENTS): boolean {
+  return agents.some((agent) => isSubmitTool(agent, toolName));
 }
 
 /** Custom message type of a delivered alert. */
@@ -50,8 +58,10 @@ interface WatchState {
   announced: Set<string>;
   /** Job UUIDs whose alert has entered the session. */
   delivered: Set<string>;
-  /** Non-terminal jobs, keyed by job UUID. */
-  active: Map<string, JobRow>;
+  /** Which agent each owned job belongs to, by job UUID. */
+  agentOf: Map<string, AgentDescriptor>;
+  /** Non-terminal jobs, keyed by agent id then job UUID. */
+  active: Map<string, Map<string, JobRow>>;
   /** Clears the poll timer, or undefined when not polling. */
   timer: (() => void) | undefined;
   /** Latest handler context: the only place the footer UI is reachable from. */
@@ -62,7 +72,8 @@ const createSessionState = (): WatchState => ({
   owned: new Set<string>(),
   announced: new Set<string>(),
   delivered: new Set<string>(),
-  active: new Map<string, JobRow>,
+  agentOf: new Map<string, AgentDescriptor>(),
+  active: new Map<string, Map<string, JobRow>>(),
   timer: undefined,
   ctx: undefined,
 });
@@ -76,12 +87,13 @@ const extractJobId = (content: (TextContent | ImageContent)[]): string | undefin
 
 const alertText = (alert: Alert): string => {
   const report = reportToolName(alert.agent);
+  const status = alert.agent.statusTool;
   const brief = alert.brief === "" ? "" : ` '${alert.brief}'`;
   return (
     `${alert.agent.label} job ${alert.jobId}${brief} finished. Pull its status and report with ` +
-    `task_status('${alert.jobId}') and ${report}('${alert.jobId}'), then give a concise summary and stop.`
+    `${status}('${alert.jobId}') and ${report}('${alert.jobId}'), then give a concise summary and stop.`
   );
-};
+}
 
 /**
  * The only slice of the theme the footer needs: the color renderer. Passing
@@ -90,6 +102,14 @@ const alertText = (alert: Alert): string => {
  */
 export type FooterTheme = Pick<Theme, "fg">;
 
+/** One agent's footer counts. */
+export interface AgentCounts {
+  readonly label: string;
+  readonly running: number;
+  readonly newestStep: number;
+  readonly done: number;
+}
+
 /**
  * Footer rows in the repo's hooks/plan-mode format: accent label, two
  * spaces, colored state. Label and running count are accent, a done count is
@@ -97,43 +117,45 @@ export type FooterTheme = Pick<Theme, "fg">;
  * state. Pure: same counts in, same colored parts out.
  */
 export function buildFooterParts(
-  agents: readonly { readonly label: string }[],
-  counts: { readonly running: number; readonly newestStep: number; readonly done: number },
+  counts: readonly AgentCounts[],
   theme: FooterTheme,
 ): string[] {
   const parts: string[] = [];
-  for (const agent of agents) {
-    if (counts.running > 0) {
-      const running = `${counts.running} running (step ${counts.newestStep})`;
+  for (const agent of counts) {
+    if (agent.running > 0) {
+      const running = `${agent.running} running (step ${agent.newestStep})`;
       parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("accent", running)}`);
     }
-    if (counts.done > 0) {
-      parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("dim", `${counts.done} done`)}`);
+    if (agent.done > 0) {
+      parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("dim", `${agent.done} done`)}`);
     }
   }
   return parts;
 }
 
 /**
- * Refresh the footer. Ownership is tracked per session, not per agent, and
- * AGENTS holds the deep-task descriptor today, so the counts below belong to
- * the agent whose label is rendered.
+ * Refresh the footer. Ownership is tracked per session, not per agent: each
+ * watched agent reports its own running and finished counts from the jobs this
+ * session submitted to it.
  */
 const renderFooter = (state: WatchState): void => {
   const ctx = state.ctx;
   if (ctx === undefined || !ctx.hasUI) return;
 
-  let newestStep = 0;
-  for (const row of state.active.values()) {
-    if (row.step > newestStep) newestStep = row.step;
-  }
-  let done = 0;
-  for (const jobId of state.announced) {
-    if (!state.delivered.has(jobId)) done += 1;
-  }
-  const counts = { running: state.active.size, newestStep, done };
+  const counts: AgentCounts[] = AGENTS.map((agent) => {
+    const rows = state.active.get(agent.id);
+    let newestStep = 0;
+    for (const row of rows?.values() ?? []) {
+      if (row.step > newestStep) newestStep = row.step;
+    }
+    let done = 0;
+    for (const jobId of state.announced) {
+      if (state.agentOf.get(jobId) === agent && !state.delivered.has(jobId)) done += 1;
+    }
+    return { label: agent.label, running: rows?.size ?? 0, newestStep, done };
+  });
 
-  const parts = buildFooterParts(AGENTS, counts, ctx.ui.theme);
+  const parts = buildFooterParts(counts, ctx.ui.theme);
 
   ctx.ui.setStatus(STATUS_KEY, parts.length === 0 ? undefined : parts.join("  "));
 };
@@ -141,7 +163,7 @@ const renderFooter = (state: WatchState): void => {
 /** One agent's job rows; a failing database reads as no rows. */
 const pollAgent = async (deps: DurableWatchDeps, agent: AgentDescriptor): Promise<JobRow[]> => {
   try {
-    return await deps.queryJobs(agent.dbPath);
+    return await deps.queryJobs(agent.dbPath, agent.kind);
   } catch {
     return [];
   }
@@ -161,8 +183,9 @@ export const durableWatchExtension =
           if (agent === undefined) continue;
           for (const row of rows) {
             if (!state.owned.has(row.jobId)) continue;
+            state.agentOf.set(row.jobId, agent);
             if (row.status === TERMINAL_STATUS) {
-              state.active.delete(row.jobId);
+              state.active.get(agent.id)?.delete(row.jobId);
               if (state.announced.has(row.jobId)) continue;
 
               // Mark the job delivered before sending: if the send throws,
@@ -185,7 +208,9 @@ export const durableWatchExtension =
                 );
               }
             } else {
-              state.active.set(row.jobId, row);
+              const active = state.active.get(agent.id) ?? new Map<string, JobRow>();
+              active.set(row.jobId, row);
+              state.active.set(agent.id, active);
             }
           }
         }

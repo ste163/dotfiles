@@ -4,73 +4,24 @@ import type { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdi
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  acquireLock,
   buildProductionHarness,
   createResearchServer,
   defaultFs,
+  defaultSchedule,
+  PUMP_MS,
+  pidIsAlive,
   productionDeps,
-  releaseLock,
   run,
-  type LockDeps,
   type MainDeps,
   type MainFs,
+  type Schedule,
 } from "./main.ts";
 import { durableDirPath, researchDbPath } from "./harness.ts";
+import { JobsDoc, ResearchJob } from "./research.ts";
 import { researchLog } from "./research.ts";
 import type { FetchLike } from "./web.ts";
 
 const HOME = "/home/x";
-
-// ---------------------------------------------------------------------------
-// Lock helpers
-
-function fakeLock(overrides: Partial<LockDeps>): LockDeps & {
-  writes: string[];
-  removes: number;
-} {
-  const state = { writes: [] as string[], removes: 0 };
-  return {
-    read: () => null,
-    write: (pid: string) => {
-      state.writes.push(pid);
-    },
-    remove: () => {
-      state.removes += 1;
-    },
-    isAlive: () => false,
-    ...overrides,
-    get writes() {
-      return state.writes;
-    },
-    get removes() {
-      return state.removes;
-    },
-  };
-}
-
-test("acquireLock writes the pid when no lock is held", () => {
-  const lock = fakeLock({});
-  assert.equal(acquireLock(lock, 42), "acquired");
-  assert.deepEqual(lock.writes, ["42"]);
-});
-
-test("acquireLock refuses when the holder is alive", () => {
-  const lock = fakeLock({ read: () => "123", isAlive: () => true });
-  assert.equal(acquireLock(lock, 42), "held");
-  assert.deepEqual(lock.writes, []);
-});
-
-test("acquireLock takes over a stale lock", () => {
-  const lock = fakeLock({ read: () => "123", isAlive: () => false });
-  assert.equal(acquireLock(lock, 42), "acquired");
-  assert.deepEqual(lock.writes, ["42"]);
-});
-
-test("releaseLock removes the pidfile", () => {
-  const lock = fakeLock({});
-  releaseLock(lock);
-  assert.equal(lock.removes, 1);
-});
 
 // ---------------------------------------------------------------------------
 // Production wiring (fake fs)
@@ -107,19 +58,16 @@ test("defaultFs exposes the real fs functions", () => {
   assert.equal(typeof defaultFs.mkdirSync, "function");
 });
 
-test("productionDeps lock reads, writes, and removes the pidfile through the fs", () => {
-  const fs = fakeFs({
-    existsSync: (path) => path.endsWith("research.pid"),
-    readFileSync: () => "77",
-  });
+test("productionDeps exposes this process's pid and liveness", () => {
+  const fs = fakeFs();
   const deps = productionDeps(HOME, fs, fakeFetch());
-  assert.equal(deps.lock.read(), "77");
-  deps.lock.write("88");
-  assert.equal(fs.writes.get(`${durableDirPath(HOME)}/research.pid`), "88");
-  deps.lock.remove();
-  assert.ok(fs.mkdirs.length === 0);
-  assert.equal(deps.lock.isAlive(process.pid), true);
-  assert.equal(deps.lock.isAlive(999999999), false);
+  assert.equal(deps.proc.pid, process.pid);
+  assert.equal(deps.proc.isAlive(process.pid), true);
+  assert.equal(deps.proc.isAlive(999999999), false);
+});
+
+test("pidIsAlive reports a pid that does not exist as dead", () => {
+  assert.equal(pidIsAlive(999999999), false);
 });
 
 test("productionDeps mkdir writes the durable dir", () => {
@@ -127,6 +75,22 @@ test("productionDeps mkdir writes the durable dir", () => {
   const deps = productionDeps(HOME, fs, fakeFetch());
   deps.dirs.mkdir(durableDirPath(HOME));
   assert.deepEqual(fs.mkdirs, [durableDirPath(HOME)]);
+});
+
+test("defaultSchedule runs the fn on a timer and stops on cancel", async () => {
+  let ticks = 0;
+  const stop = defaultSchedule(
+    () => {
+      ticks += 1;
+    },
+    1,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  stop();
+  const seen = ticks;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(seen > 0);
+  assert.equal(ticks, seen);
 });
 
 // ---------------------------------------------------------------------------
@@ -178,25 +142,86 @@ function fakeServer(): FakeServer {
   return { registered: [], closes: 0, connects: 0, logged: [] };
 }
 
-function buildRunDeps(overrides: Partial<MainDeps> = {}): {
+/** A queued job as the driver sees it in JobsDoc. */
+interface FakeJobEntry {
+  topic: string;
+  createdAt: number;
+  mode: string;
+  taskId?: number;
+}
+
+/** JobsDoc state the fake harness serves, plus what the pump wrote. */
+interface FakeQueueState {
+  jobs: Record<string, FakeJobEntry>;
+  queue: string[];
+  lease: { jobId: string; pid: number; leasedAt: number } | null;
+}
+
+interface FakeHarnessLog {
+  snapshots: number;
+  roots: number;
+  resumes: number;
+  closes: number;
+  claims: { jobId: string; taskId: number }[];
+}
+
+const EMPTY_QUEUE: FakeQueueState = { jobs: {}, queue: [], lease: null };
+
+/** Schedule that fires the driver immediately and installs no timer. */
+const fireOnce: Schedule = (fn) => {
+  fn();
+  return () => undefined;
+};
+
+function buildRunDeps(
+  overrides: Partial<MainDeps> = {},
+  queue: FakeQueueState = EMPTY_QUEUE,
+): {
   deps: MainDeps;
-  harness: { resumes: number; closes: number };
+  harness: FakeHarnessLog;
   server: FakeServer;
   transport: { connects: number };
-  lock: ReturnType<typeof fakeLock>;
+  timers: { installed: number; ms: number[]; cancel: number; fire(): void };
 } {
-  const lock = fakeLock({});
-  const harness = { resumes: 0, closes: 0 };
+  const harness: FakeHarnessLog = { snapshots: 0, roots: 0, resumes: 0, closes: 0, claims: [] };
   const server = fakeServer();
   const transport = { connects: 0 };
+  const timers: {
+    installed: number;
+    ms: number[];
+    cancel: number;
+    fire: () => void;
+  } = {
+    installed: 0,
+    ms: [],
+    cancel: 0,
+    fire: () => undefined,
+  };
   const deps: MainDeps = {
-    lock,
+    proc: { pid: 4242, isAlive: () => true },
     dirs: { mkdir: () => {} },
     homeDir: HOME,
     fetchFn: fakeFetch(),
     web: { search: async () => [], fetchPage: async () => ({ title: "", content: "" }) },
     buildHarness: async () => {
       return {
+        snapshot: async (token: unknown) => {
+          harness.snapshots += 1;
+          return token === JobsDoc ? queue : undefined;
+        },
+        root: async () => {
+          harness.roots += 1;
+        },
+        commit: async (change: (tx: never) => unknown) => {
+          await change({
+            createTask: async (task: unknown) => {
+              assert.equal(task, ResearchJob);
+              return 7;
+            },
+            doc: async () => queue,
+          } as never);
+        },
+        getTask: async () => undefined,
         resume: () => {
           harness.resumes += 1;
         },
@@ -226,12 +251,20 @@ function buildRunDeps(overrides: Partial<MainDeps> = {}): {
         transport.connects += 1;
       },
     } as unknown as StdioServerTransport,
+    schedule: (fn: () => void, ms: number) => {
+      timers.installed += 1;
+      timers.ms.push(ms);
+      timers.fire = fn;
+      return () => {
+        timers.cancel += 1;
+      };
+    },
     ...overrides,
   };
-  return { deps, harness, server, transport, lock };
+  return { deps, harness, server, transport, timers };
 }
 
-test("run acquires the lock, opens the harness, registers tools, and connects", async () => {
+test("run opens the harness, pumps the queue, registers tools, and connects", async () => {
   const built = buildRunDeps();
   const originalExit = process.exit;
   const exits: number[] = [];
@@ -241,8 +274,9 @@ test("run acquires the lock, opens the harness, registers tools, and connects", 
     }) as never;
     await run(built.deps);
 
-    assert.deepEqual(built.lock.writes, [String(process.pid)]);
-    // Boot must NOT auto-resume: frozen jobs wait for research_resume.
+    // Boot pumped the queue once at connect, and armed nothing: an empty queue
+    // with no lease must not wake the model.
+    assert.equal(built.harness.snapshots, 1);
     assert.equal(built.harness.resumes, 0);
     assert.deepEqual(built.server.registered.toSorted(), [
       "research_report",
@@ -251,6 +285,7 @@ test("run acquires the lock, opens the harness, registers tools, and connects", 
       "research_submit",
     ]);
     assert.equal(built.transport.connects, 1);
+    assert.deepEqual(built.timers.ms, [PUMP_MS]);
 
     // The research logger seam is wired to the MCP logging channel.
     researchLog("probe line");
@@ -258,24 +293,71 @@ test("run acquires the lock, opens the harness, registers tools, and connects", 
       { level: "info", logger: "research", data: "probe line" },
     ]);
 
-    // stdin close triggers shutdown: harness and server close, lock released, exit 0.
+    // stdin close triggers shutdown: timer stopped, harness and server close, exit 0.
     process.stdin.emit("close");
     await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(built.timers.cancel, 1);
     assert.equal(built.harness.closes, 1);
     assert.equal(built.server.closes, 1);
-    assert.equal(built.lock.removes, 1);
     assert.deepEqual(exits, [0]);
 
     // SIGTERM after close is a no-op thanks to the closing guard.
     process.emit("SIGTERM");
     await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(built.timers.cancel, 1);
     assert.equal(built.harness.closes, 1);
     assert.equal(built.server.closes, 1);
-    assert.equal(built.lock.removes, 1);
     assert.deepEqual(exits, [0]);
   } finally {
     process.exit = originalExit;
   }
+});
+
+test("run drives the queue on its timer: a queued head claims the slot", async () => {
+  const queue: FakeQueueState = {
+    jobs: { "job-uuid": { topic: "topic", createdAt: 0, mode: "light" } },
+    queue: ["job-uuid"],
+    lease: null,
+  };
+  const built = buildRunDeps({}, queue);
+  await run(built.deps);
+
+  // Connect pump claimed the head: the task exists and the slot is leased.
+  assert.equal(queue.queue.length, 0);
+  assert.equal(queue.lease?.jobId, "job-uuid");
+  assert.equal(queue.lease?.pid, 4242);
+  assert.equal(typeof queue.lease?.leasedAt, "number");
+  assert.equal(queue.jobs["job-uuid"]?.taskId, 7);
+  assert.equal(built.harness.resumes, 1);
+  assert.equal(built.timers.installed, 1);
+});
+
+test("run keeps pumping: a second queued job starts when the slot frees", async () => {
+  const queue: FakeQueueState = {
+    jobs: {
+      first: { topic: "one", createdAt: 0, mode: "light", taskId: 7 },
+      second: { topic: "two", createdAt: 0, mode: "light" },
+    },
+    queue: ["second"],
+    lease: { jobId: "first", pid: 4242, leasedAt: 0 },
+  };
+  const built = buildRunDeps(
+    { proc: { pid: 4242, isAlive: () => true } },
+    queue,
+  );
+  await run(built.deps);
+
+  // The live lease holds the slot: the connect pump cannot start the second.
+  assert.equal(built.harness.resumes, 0);
+  assert.deepEqual(queue.queue, ["second"]);
+
+  // The job settles and frees the lease; the next tick claims the head.
+  queue.lease = null;
+  built.timers.fire();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(queue.queue, []);
+  assert.equal(built.harness.resumes, 1);
+  assert.equal(queue.jobs["second"]?.taskId, 7);
 });
 
 test("run without an explicit web builds the Ollama web api", async () => {
@@ -283,35 +365,38 @@ test("run without an explicit web builds the Ollama web api", async () => {
   let sawWebApi = false;
   built.deps.buildHarness = async (web) => {
     sawWebApi = web !== undefined;
-    return { resume: () => {}, close: async () => {} } as unknown as Harness;
+    return {
+      snapshot: async () => EMPTY_QUEUE,
+      root: async () => undefined,
+      commit: async () => undefined,
+      getTask: async () => undefined,
+      resume: () => undefined,
+      close: async () => undefined,
+    } as unknown as Harness;
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   delete (built.deps as Record<string, unknown>)["web"];
   await run(built.deps);
   assert.equal(sawWebApi, true);
 });
 
-test("run refuses to start when another process holds the lock", async () => {
-  const built = buildRunDeps({
-    lock: fakeLock({ read: () => "123", isAlive: () => true }),
-  });
-  await assert.rejects(() => run(built.deps), /Another researcher process holds the lock/);
-  assert.equal(built.harness.resumes, 0);
+test("run starts with no sessions and every session gets its own researcher", async () => {
+  // Regression: the process refused to start while another researcher held a
+  // pid lock, so pi's per-session spawns left every session after the first
+  // without researcher tools. Connecting must never depend on other processes.
+  const built = buildRunDeps();
+  const otherRunning = buildRunDeps();
+  await run(otherRunning.deps);
+  await run(built.deps);
+  assert.equal(built.transport.connects, 1);
+  assert.equal(built.server.registered.length, 4);
 });
 
-test("run mkdirs the durable directory before writing the pidfile", async () => {
-  // Regression: pidfile write used to precede mkdir, so a first boot died with
-  // ENOENT on a missing durable dir.
+test("run mkdirs the durable directory before the harness opens storage", async () => {
+  // Regression: durable-dir creation used to sit after a write into that same
+  // directory, so a first boot died with ENOENT.
   const events: string[] = [];
   const mkdirs: string[] = [];
-  const lock = fakeLock({});
-  const originalWrite = lock.write;
-  lock.write = (pid: string) => {
-    events.push("lock");
-    originalWrite(pid);
-  };
   const built = buildRunDeps({
-    lock,
     dirs: {
       mkdir: (path: string) => {
         events.push("mkdir");
@@ -319,8 +404,30 @@ test("run mkdirs the durable directory before writing the pidfile", async () => 
       },
     },
   });
+  built.deps.buildHarness = async () => {
+    events.push("open");
+    return {
+      snapshot: async () => EMPTY_QUEUE,
+      root: async () => undefined,
+      commit: async () => undefined,
+      getTask: async () => undefined,
+      resume: () => undefined,
+      close: async () => undefined,
+    } as unknown as Harness;
+  };
   await run(built.deps);
   assert.deepEqual(mkdirs, [durableDirPath(HOME)]);
   assert.ok(researchDbPath(HOME).startsWith(durableDirPath(HOME)));
-  assert.deepEqual(events, ["mkdir", "lock"]);
+  assert.deepEqual(events, ["mkdir", "open"]);
+});
+
+test("run pumps the queue on an injected schedule interval", async () => {
+  const queue: FakeQueueState = {
+    jobs: { "job-uuid": { topic: "topic", createdAt: 0, mode: "deep" } },
+    queue: ["job-uuid"],
+    lease: null,
+  };
+  const built = buildRunDeps({ schedule: fireOnce, pumpMs: 1 }, queue);
+  await run(built.deps);
+  assert.equal(queue.queue.length, 0);
 });

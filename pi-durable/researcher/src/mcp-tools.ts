@@ -1,30 +1,37 @@
 /**
  * mcp-tools.ts — the MCP tools pi calls: research_submit, research_status,
- * research_report. research_submit fires a background ResearchJob and returns
- * a job id; the engine churns while pi is idle.
+ * research_report, research_resume.
+ *
+ * Nothing here blocks. research_submit writes the job onto the FIFO and
+ * returns its id in the same call; the queue (queue.ts) puts one job at a time
+ * on the model, and durable-watch wakes the submitting session when it lands.
+ * research_status reports a job's place in the queue and its phase, and every
+ * status call ticks the queue driver, so asking about a job also advances it.
  */
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import {
-  ROOT_CONVERSATION_ID,
-  type ConversationId,
-  type Harness,
-  type TaskId,
-} from "@earendil-works/pi-durable";
+import { type ConversationId, type Harness, type TaskId } from "@earendil-works/pi-durable";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-  DEFAULT_WORKER_MODEL,
   JobsDoc,
   ReportDoc,
-  ResearchJob,
+  type JobsState,
   type ReportState,
   type ResearchJobResult,
 } from "./research.ts";
 import { reportsDirPath } from "./harness.ts";
+import {
+  describeAcceptedJob,
+  planSubmit,
+  pumpQueue,
+  pumpQuietly,
+  queuePosition,
+  type PumpOutcome,
+} from "./queue.ts";
 
 export const MAX_REPORT_CHARS = 8000;
 
@@ -39,14 +46,25 @@ export interface McpToolsDeps {
   files?: ReportFiles;
   now?: () => number;
   uuid?: () => string;
-  /** Injectable poll delay for the blocking submit; tests inject a fast fake. */
-  sleep?: (ms: number) => Promise<void>;
-  pollMs?: number;
+  /** Pid of this researcher process; the id the worker-slot lease is written under. */
+  selfPid?: number;
+  /** Liveness probe for a lease holder; a dead pid frees the slot. */
+  isAlive?: (pid: number) => boolean;
 }
 
 const defaultFiles: ReportFiles = {
   writeFile: (path: string, content: string) => writeFile(path, content),
   mkdir: (path: string) => mkdir(path, { recursive: true }),
+};
+
+/** Process liveness through signal 0: exists, and we may signal it. */
+const processAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 export function slugify(topic: string): string {
@@ -101,25 +119,63 @@ export function summarizeReport(
     : `${full.slice(0, maxChars).trimEnd()}\n\n(truncated; full report: ${path})`;
 }
 
+/** Outcome text for a terminal/completing task in research_resume. */
+export function describeTerminalOutcome(
+  outcome: { status: string; error?: { message?: string } } | undefined,
+): string {
+  if (outcome?.status === "failed") return `failed: ${outcome.error?.message ?? "unknown error"}`;
+  if (outcome?.status === "aborted") return "aborted";
+  if (outcome?.status === "completed") return "completed";
+  return "settling";
+}
+
 function toolText(text: string) {
   return { content: [{ type: "text" as const, text }] };
 }
 
-const POLL_MS = 5000;
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+/** The task state row of a job, read from its JobsDoc task id. */
+async function jobTaskState(
+  harness: Harness,
+  taskId: number,
+): Promise<
+  | {
+      status: string;
+      checkpoint?: { phase?: string; pass?: number };
+      outcome?: { status: string; error?: { message?: string } };
+    }
+  | undefined
+> {
+  // SAFETY: JobsDoc stores the task id as the plain number tx.createTask minted
+  // for ResearchJob; cast back to the branded id getTask takes.
+  const record = await harness.getTask(taskId as unknown as TaskId<ResearchJobResult>, BACKGROUND_CONTEXT);
+  return record?.state as
+    | {
+        status: string;
+        checkpoint?: { phase?: string; pass?: number };
+        outcome?: { status: string; error?: { message?: string } };
+      }
+    | undefined;
+}
 
 export function registerResearchTools(server: McpServer, deps: McpToolsDeps): void {
   const files = deps.files ?? defaultFiles;
   const now = deps.now ?? (() => Date.now());
   const uuid = deps.uuid ?? (() => randomUUID());
+  const selfPid = deps.selfPid ?? process.pid;
+  const isAlive = deps.isAlive ?? processAlive;
+  const pumpDeps = { harness: deps.harness, selfPid, probe: { now, isAlive } };
+
+  /** Tick the queue driver without letting a failure reach the session. */
+  const tick = async (): Promise<void> => {
+    await pumpQuietly(pumpDeps);
+  };
 
   server.registerTool(
     "research_submit",
     {
-      title: "Start research",
+      title: "Queue research",
       description:
-        "Start a durable background research job on the given topic and block until it completes, returning the report. Pi's chat freezes while the job runs: the model is used exclusively by the researcher until the result comes back. research_status/research_report recover jobs across sessions.",
+        "Queue a durable background research job on the topic and return its job id immediately. The box runs one research job at a time on its single model: a job that cannot start yet waits its turn in the queue, oldest first, and wakes this session when it finishes. Returns in milliseconds; never blocks the chat.",
       inputSchema: {
         topic: z.string().describe("The research topic"),
         mode: z
@@ -128,105 +184,32 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
           .describe("light = one fast bounded pass; deep = thorough multi-pass research"),
       },
     },
-    async ({ topic, mode }, extra) => {
+    async ({ topic, mode }) => {
       const jobId = uuid();
-      let taskId = 0;
-      const signal: AbortSignal = extra.signal;
-      // The task is owned by the root conversation; ensure it exists so a
-      // fresh database does not reject the submit.
+      let state: JobsState | undefined;
+      try {
+        state = await deps.harness.snapshot(JobsDoc, BACKGROUND_CONTEXT);
+      } catch {
+        // An unreadable queue state admits the job at the front: the write
+        // below carries its own failure, and the queue driver re-reads state.
+        state = undefined;
+      }
+      const decision = planSubmit({ state, topic, mode: mode ?? "light", jobId });
+      if (!decision.ok) return toolText(decision.text);
+
+      const position = decision.position;
       await deps.harness.root(BACKGROUND_CONTEXT);
-      await deps.harness.commit(async (tx) => {
-        const created = await tx.createTask(
-          ResearchJob,
-          { jobId, topic, model: DEFAULT_WORKER_MODEL, mode: mode ?? "light" },
-          {
-            ownership: { kind: "conversation" },
-            conversationId: ROOT_CONVERSATION_ID,
-            background: true,
-          },
-        );
-        taskId = created;
-        const jobs = await tx.doc(JobsDoc);
-        jobs.jobs[jobId] = { taskId: created, topic, createdAt: now() };
-      }, BACKGROUND_CONTEXT);
-
-      // Arm the scheduler: a newly created background task stays pending until
-      // resume() wakes it. Boot deliberately never resumes (see main.ts).
-      deps.harness.resume();
-
-      // Block until the job settles: pi waits on this call, so its chat is
-      // frozen and the worker has the model exclusively. The per-request
-      // timeout in mcp.json is the ceiling (3600s).
-      const sleep = deps.sleep ?? defaultSleep;
-      const pollMs = deps.pollMs ?? POLL_MS;
-      // SAFETY: taskId is the plain number tx.createTask returned for
-      // ResearchJob in this same commit; cast back to its branded form.
-      const taskRef = taskId as unknown as TaskId<ResearchJobResult>;
-      const abortJob = async (): Promise<void> => {
-        const jobs = await deps.harness.snapshot(JobsDoc, BACKGROUND_CONTEXT);
-        const workerId = jobs?.jobs[jobId]?.workerId;
-        if (workerId === undefined) return;
-        const worker = await deps.harness.conversation(
-          workerId as ConversationId,
-          BACKGROUND_CONTEXT,
-        );
-        // background:true reaches the background task; its abort handler
-        // marks it terminal, so the box stops fully.
-        await worker?.abort(BACKGROUND_CONTEXT, { background: true });
-      };
-      const pollUntilTerminal = async (): Promise<
-        | { kind: "aborted" }
-        | {
-            kind: "state";
-            state:
-              | { status: string; outcome?: { status: string; error?: { message?: string } } }
-              | undefined;
-          }
-      > => {
-        if (signal.aborted) {
-          await abortJob();
-          return { kind: "aborted" };
-        }
-        await sleep(pollMs);
-        if (signal.aborted) {
-          await abortJob();
-          return { kind: "aborted" };
-        }
-        const record = await deps.harness.getTask(taskRef, BACKGROUND_CONTEXT);
-        const state = record?.state as
-          | { status: string; outcome?: { status: string; error?: { message?: string } } }
-          | undefined;
-        if (state?.status === "terminal") return { kind: "state", state };
-        return pollUntilTerminal();
-      };
-      const polled = await pollUntilTerminal();
-      if (polled.kind === "aborted") {
-        return toolText(`Research job ${jobId} aborted: the research stopped fully.`);
-      }
-      const state = polled.state;
-      const outcome = state?.outcome;
-      if (outcome?.status === "completed") {
-        const jobs = await deps.harness.snapshot(JobsDoc, BACKGROUND_CONTEXT);
-        const entry = jobs?.jobs[jobId];
-        const report =
-          entry?.workerId === undefined
-            ? undefined
-            : await deps.harness.snapshot(
-                ReportDoc,
-                entry.workerId as ConversationId,
-                BACKGROUND_CONTEXT,
-              );
-        if (report === undefined || report.writtenAt === "") {
-          return toolText(`Research job ${jobId} finished but wrote no report.`);
-        }
-        const path = reportPath(deps.homeDir, report.topic);
-        await files.mkdir(join(path, ".."));
-        await files.writeFile(path, formatReport(report, path));
-        return toolText(summarizeReport(report, path, MAX_REPORT_CHARS));
-      }
-      return toolText(
-        `Research job ${jobId} failed: ${outcome?.error?.message ?? "unknown error"}`,
+      await deps.harness.commit(
+        async (tx) => {
+          const jobs = await tx.doc(JobsDoc);
+          jobs.jobs[jobId] = { topic, createdAt: now(), mode: mode ?? "light" };
+          jobs.queue.push(jobId);
+        },
+        BACKGROUND_CONTEXT,
       );
+
+      const outcome: PumpOutcome = await pumpQueue(pumpDeps);
+      return toolText(describeAcceptedJob(jobId, topic, position, outcome));
     },
   );
 
@@ -235,24 +218,7 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
     {
       title: "Resume research",
       description:
-        "Resume a paused research job from its last checkpoint. The only way research restarts: pi must call this tool explicitly. Nothing resumes on its own.",
-      inputSchema: { jobId: z.string().describe("Job id from research_submit") },
-    },
-    async ({ jobId }) => {
-      const jobs = await deps.harness.snapshot(JobsDoc, BACKGROUND_CONTEXT);
-      if (jobs?.jobs[jobId] === undefined) {
-        return toolText(`No research job with id ${jobId}.`);
-      }
-      deps.harness.resume();
-      return toolText(`Research job ${jobId} resumed from its last checkpoint.`);
-    },
-  );
-
-  server.registerTool(
-    "research_status",
-    {
-      title: "Research status",
-      description: "Report the phase and progress of a research job by its id.",
+        "Wake a paused research job from its last checkpoint and tick the queue. The manual restart path for a job that is frozen mid-pass; terminal jobs cannot be revived.",
       inputSchema: { jobId: z.string().describe("Job id from research_submit") },
     },
     async ({ jobId }) => {
@@ -261,19 +227,54 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
       if (entry === undefined) {
         return toolText(`No research job with id ${jobId}.`);
       }
-      // SAFETY: JobsDoc stores the task id as a plain number for JSON storage;
-      // it was minted by tx.createTask for ResearchJob in research_submit.
-      const record = await deps.harness.getTask(
-        entry.taskId as unknown as TaskId<ResearchJobResult>,
-        BACKGROUND_CONTEXT,
-      );
-      const state = record?.state as
-        | {
-            status: string;
-            checkpoint?: { phase?: string; pass?: number };
-            outcome?: { status: string; error?: { message?: string } };
-          }
-        | undefined;
+      if (entry.taskId === undefined) {
+        const position = queuePosition(jobs as JobsState, jobId);
+        await tick();
+        return toolText(
+          position === 0
+            ? `Research job ${jobId} is queued; resume does not move it up the queue.`
+            : `Research job ${jobId} is queued at position ${position}; resume does not move it up the queue.`,
+        );
+      }
+      const state = await jobTaskState(deps.harness, entry.taskId);
+      // A terminal task is permanently settled: resume() cannot revive it.
+      // Report the real outcome instead of claiming a resume.
+      if (state?.status === "terminal" || state?.status === "completing") {
+        const detail = describeTerminalOutcome(state.outcome);
+        return toolText(`Research job ${jobId} is ${detail}; resume does not revive terminal jobs.`);
+      }
+      deps.harness.resume();
+      await tick();
+      return toolText(`Research job ${jobId} resumed from its last checkpoint.`);
+    },
+  );
+
+  server.registerTool(
+    "research_status",
+    {
+      title: "Research status",
+      description:
+        "Report a research job's place in the queue, its phase, and the job on the model now. Also ticks the queue, so asking about a job advances the FIFO.",
+      inputSchema: { jobId: z.string().describe("Job id from research_submit") },
+    },
+    async ({ jobId }) => {
+      await tick();
+      const jobs = await deps.harness.snapshot(JobsDoc, BACKGROUND_CONTEXT);
+      const entry = jobs?.jobs[jobId];
+      if (entry === undefined) {
+        return toolText(`No research job with id ${jobId}.`);
+      }
+      if (entry.taskId === undefined) {
+        const position = queuePosition(jobs as JobsState, jobId);
+        const onModel = jobs?.lease?.jobId;
+        const ahead = onModel === undefined ? position - 1 : position;
+        return toolText(
+          `Job ${jobId} on "${entry.topic}": queued at position ${position}${
+            ahead > 0 ? `, ${ahead} job(s) ahead` : ""
+          }.`,
+        );
+      }
+      const state = await jobTaskState(deps.harness, entry.taskId);
       // Terminal states have an outcome, not a checkpoint; surface failures.
       let phase: string;
       if (state?.status === "terminal") {

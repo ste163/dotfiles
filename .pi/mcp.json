@@ -6,7 +6,7 @@
         "--experimental-strip-types",
         "~/Github/dotfiles/pi-durable/researcher/src/entry.ts"
       ],
-      "timeout": 3600,
+      "timeout": 120,
       "exposure": "direct"
     },
     "deep-task": {

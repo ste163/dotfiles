@@ -6,20 +6,24 @@
 
 import { type SQLOutputValue, DatabaseSync } from "node:sqlite";
 
-/** One deep-task job row, flattened to what the watcher displays. */
+/** One durable agent job row, flattened to what the watcher displays. */
 export interface JobRow {
   /** tasks.record->>'$.input.jobId' — the UUID the tools speak, not tasks.id. */
   jobId: string;
   /** tasks.status: pending, running, waiting, sleeping, completing, terminal. */
   status: string;
-  /** tasks.record->>'$.input.brief', the one-line job description. */
+  /** One-line job description: deep-task's brief, a research job's topic. */
   brief: string;
   /** Count of this task's done submissions — the worker's step number. */
   step: number;
 }
 
-/** Read every deep-task job out of one agent database. Rejects on any error. */
-export type QueryJobs = (dbPath: string) => Promise<JobRow[]>;
+/**
+ * Read every job of one kind out of one agent database. Rejects on any error.
+ * Sync reads are enough here (node:sqlite is synchronous), so the query is
+ * plain; a test may inject an async fake through the same type.
+ */
+export type QueryJobs = (dbPath: string, kind: string) => JobRow[] | Promise<JobRow[]>;
 
 /** Start a repeating timer; returns the function that stops it. */
 export type MakeInterval = (fn: () => void, ms: number) => () => void;
@@ -30,11 +34,12 @@ export interface DurableWatchDeps {
   makeInterval: MakeInterval;
 }
 
-// Verified against the live deep-task database by the orchestrator: jobs are
-// tasks whose kind is 'deep-task' — stored JSON-encoded as "deep-task" in the
-// column, so both the quoted and the plain form are matched. Their step count
-// is the number of 'done' submissions on conversations owned by the task's
-// conversation.
+// Verified against the live agent databases by the orchestrator: a job is a
+// task whose kind is the agent's task name — stored JSON-encoded as "deep-task"
+// and "research.job" in the column, so both the quoted and the plain form are
+// matched. Its step count is the number of 'done' submissions on conversations
+// owned by the task's conversation. Queued research jobs have no task row yet
+// (they live in the researcher's own queue document), so they are not rows here.
 const SELECT_JOBS = `
 SELECT
   t.record AS record,
@@ -46,12 +51,12 @@ SELECT
     WHERE c.owner_task_id = t.conversation_id AND s.status = 'done'
   ) AS step
 FROM tasks t
-WHERE (t.kind = 'deep-task' OR json_extract(t.kind, '$') = 'deep-task')
+WHERE t.kind = ?1 OR json_extract(t.kind, '$') = ?1
 `;
 
-/** Shape of tasks.record for a deep-task job: the task input JSON. */
+/** Shape of a job task's record: the task input JSON. */
 interface TaskRecord {
-  input?: { jobId?: string; brief?: string };
+  input?: { jobId?: string; brief?: string; topic?: string };
 }
 
 /**
@@ -78,17 +83,17 @@ const toJobRow = (row: Record<string, SQLOutputValue>): JobRow | undefined => {
   const jobId = input.jobId;
   if (typeof jobId !== "string" || jobId === "") return undefined;
 
-  const brief = input.brief ?? "";
+  const brief = input.brief ?? input.topic ?? "";
   return { jobId, status, brief: typeof brief === "string" ? brief : "", step };
 };
 
 /** Query the agent database read-only through node:sqlite. */
-export const queryJobs: QueryJobs = async (dbPath) => {
+export const queryJobs: QueryJobs = (dbPath, kind) => {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     return db
       .prepare(SELECT_JOBS)
-      .all()
+      .all(kind)
       .map(toJobRow)
       .filter((row): row is JobRow => row !== undefined);
   } finally {

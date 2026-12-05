@@ -24,6 +24,7 @@ import {
   type ModelRef,
   type TaskId,
   type TaskRuntime,
+  type Tx,
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { arr, obj, str } from "@earendil-works/pi-schema";
@@ -116,16 +117,32 @@ export type ReportState = {
 };
 
 export type JobEntry = {
-  /** Underlying numeric task id; cast to TaskId when used. */
-  taskId: number;
+  /** Underlying numeric task id; cast to TaskId when used. Absent while queued. */
+  taskId?: number;
   topic: string;
   createdAt: number;
+  mode: ResearchMode;
   /** Underlying numeric conversation id; cast to ConversationId when used. */
   workerId?: number;
 };
 
+/**
+ * The single worker slot: the one job allowed on the model right now.
+ * `pid` is the researcher process driving it. A lease whose pid is dead is
+ * stale, so a crashed session cannot hold the slot forever.
+ */
+export type JobLease = {
+  jobId: string;
+  pid: number;
+  leasedAt: number;
+};
+
 export type JobsState = {
   jobs: Record<string, JobEntry>;
+  /** Job ids waiting for the slot, oldest first. One FIFO for every session. */
+  queue: string[];
+  /** The job on the model now; null when the slot is free. */
+  lease: JobLease | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -133,11 +150,30 @@ export type JobsState = {
 
 export const JobsDoc = defineDoc<JobsState>({
   kind: "research.jobs",
-  version: 1,
+  version: 2,
   scope: "session",
-  initial: () => ({ jobs: {} }),
+  initial: () => ({ jobs: {}, queue: [], lease: null }),
+  // Version 1 stored no queue and no lease: an old database reads as an empty
+  // queue and a free slot.
+  migrate: (value) => {
+    const state = value as Partial<JobsState>;
+    return {
+      jobs: state.jobs ?? {},
+      queue: Array.isArray(state.queue) ? state.queue : [],
+      lease: state.lease ?? null,
+    };
+  },
   checkpointWhen: () => true,
 });
+
+/**
+ * Frees the worker slot when its job settles. Every terminal commit calls it,
+ * so the queue driver can hand the slot to the next job.
+ */
+export async function clearLease(tx: Tx, jobId: string): Promise<void> {
+  const jobs = await tx.doc(JobsDoc);
+  if (jobs.lease?.jobId === jobId) jobs.lease = null;
+}
 
 export const FindingsDoc = defineDoc<FindingsState>({
   kind: "research.findings",
@@ -224,6 +260,25 @@ export function formatSearchResults(
   return results
     .map((result) => `- ${result.title}\n  ${result.url}\n  ${contentSnippet(result.content)}`)
     .join("\n");
+}
+
+/**
+ * Builds a partial report from recorded findings when the last pass ends on a
+ * turn_limit with no written report: the research stopped at its ceiling, so
+ * the recorded sources are published honestly instead of being stranded.
+ */
+export function synthesizePartialReport(findings: FindingsState, maxPasses: number): string {
+  const sites = findings.sites.map((site) => `## ${site.title}\n${site.url}\n\n${site.synthesis}`);
+  const body =
+    sites.length === 0
+      ? "No findings were recorded before the pass limit was reached."
+      : sites.join("\n\n");
+  return [
+    `PARTIAL REPORT: research stopped at the ${maxPasses}-pass limit without a written report.`,
+    `Recorded sources (${findings.sites.length}):`,
+    body,
+    "Unresolved questions: the research hit its limits before synthesizing a full report.",
+  ].join("\n\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -396,30 +451,10 @@ export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, Resear
         context,
       );
       const settled = await submission.wait(context);
-      if (settled.status !== "done") {
-        await logPhaseUsage(
-          runtime,
-          workerId,
-          context,
-          task.input.jobId,
-          `pass:${passNumber}`,
-          Date.now() - started,
-          "outcome=failed",
-        );
-        await runtime.commit(
-          () => ({
-            status: "terminal",
-            outcome: {
-              status: "failed",
-              error: { message: `pass ${passNumber} failed: ${settled.status}` },
-            },
-          }),
-          context,
-        );
-        return;
-      }
       const report = await runtime.snapshot(ReportDoc, workerId, context);
       if (report !== undefined && report.writtenAt !== "") {
+        // A written report settles the job whatever the submission outcome:
+        // a report recorded just before a turn_limit is a finished job.
         await logPhaseUsage(
           runtime,
           workerId,
@@ -429,13 +464,83 @@ export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, Resear
           Date.now() - started,
           `report_chars=${report.synthesis.length}`,
         );
-        await runtime.commit(
-          () => ({
+        await runtime.commit(async (tx) => {
+          await clearLease(tx, task.input.jobId);
+          return {
             status: "terminal",
             outcome: { status: "completed", result: report.synthesis },
+          };
+        }, context);
+        return;
+      }
+      if (settled.status !== "done" && settled.reason === "turn_limit") {
+        if (lastPass) {
+          // The research stopped at its ceiling with findings on record:
+          // publish them as a partial report instead of failing and stranding
+          // every recorded site.
+          const findings = await runtime.snapshot(FindingsDoc, workerId, context);
+          const synthesis = synthesizePartialReport(findings ?? { sites: [] }, maxPasses);
+          await logPhaseUsage(
+            runtime,
+            workerId,
+            context,
+            task.input.jobId,
+            `pass:${passNumber}`,
+            Date.now() - started,
+            `outcome=partial_report sites=${findings?.sites.length ?? 0}`,
+          );
+          await runtime.commit(async (tx) => {
+            const doc = await tx.doc(ReportDoc, workerId);
+            doc.topic = task.input.topic;
+            doc.synthesis = synthesis;
+            doc.unresolved = [];
+            doc.writtenAt = new Date(runtime.now()).toISOString();
+            await clearLease(tx, task.input.jobId);
+            return {
+              status: "terminal",
+              outcome: { status: "completed", result: synthesis },
+            };
+          }, context);
+          return;
+        }
+        await logPhaseUsage(
+          runtime,
+          workerId,
+          context,
+          task.input.jobId,
+          `pass:${passNumber}`,
+          Date.now() - started,
+          "outcome=turn_limit",
+        );
+        await runtime.commit(
+          () => ({
+            status: "running",
+            checkpoint: { phase: "run", pass: passNumber, workerId },
           }),
           context,
         );
+        return;
+      }
+      if (settled.status !== "done") {
+        await logPhaseUsage(
+          runtime,
+          workerId,
+          context,
+          task.input.jobId,
+          `pass:${passNumber}`,
+          Date.now() - started,
+          `outcome=failed reason=${settled.reason}`,
+        );
+        await runtime.commit(async (tx) => {
+          await clearLease(tx, task.input.jobId);
+          return {
+            status: "terminal",
+            outcome: {
+              status: "failed",
+              error: { message: `pass ${passNumber} failed: ${settled.reason}` },
+            },
+          };
+        }, context);
         return;
       }
       if (lastPass) {
@@ -448,16 +553,16 @@ export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, Resear
           Date.now() - started,
           "outcome=no_report",
         );
-        await runtime.commit(
-          () => ({
+        await runtime.commit(async (tx) => {
+          await clearLease(tx, task.input.jobId);
+          return {
             status: "terminal",
             outcome: {
               status: "failed",
               error: { message: `no report after ${maxPasses} passes` },
             },
-          }),
-          context,
-        );
+          };
+        }, context);
         return;
       }
       await logPhaseUsage(
@@ -478,7 +583,10 @@ export const ResearchJob = defineTask<ResearchJobInput, ResearchJobState, Resear
     },
   },
 
-  async abort(_task, runtime, context) {
-    await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+  async abort(task, runtime, context) {
+    await runtime.commit(async (tx) => {
+      await clearLease(tx, task.input.jobId);
+      return { status: "terminal", outcome: { status: "aborted" } };
+    }, context);
   },
 });

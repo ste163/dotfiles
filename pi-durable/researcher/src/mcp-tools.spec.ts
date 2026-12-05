@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { join } from "node:path";
 import {
   describePhase,
+  describeTerminalOutcome,
   formatReport,
   MAX_REPORT_CHARS,
   registerResearchTools,
@@ -14,7 +15,8 @@ import {
   type McpToolsDeps,
   type ReportFiles,
 } from "./mcp-tools.ts";
-import { JobsDoc, ReportDoc, ResearchJob, type JobEntry } from "./research.ts";
+import { JobsDoc, ReportDoc, ResearchJob, type JobEntry, type JobsState } from "./research.ts";
+import { QUEUE_CAP } from "./queue.ts";
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -43,6 +45,15 @@ test("describePhase covers pass states and terminal state", () => {
   assert.equal(describePhase("running", "run", undefined), "researching: pass 0");
   assert.equal(describePhase("running", "weird", undefined), "weird");
   assert.equal(describePhase("running", undefined, undefined), "unknown");
+});
+
+test("describeTerminalOutcome names every settled state", () => {
+  assert.equal(describeTerminalOutcome({ status: "failed", error: { message: "boom" } }), "failed: boom");
+  assert.equal(describeTerminalOutcome({ status: "failed" }), "failed: unknown error");
+  assert.equal(describeTerminalOutcome({ status: "aborted" }), "aborted");
+  assert.equal(describeTerminalOutcome({ status: "completed" }), "completed");
+  assert.equal(describeTerminalOutcome({ status: "completing" }), "settling");
+  assert.equal(describeTerminalOutcome(undefined), "settling");
 });
 
 test("formatReport renders synthesis and unresolved sections", () => {
@@ -85,7 +96,18 @@ test("summarizeReport truncates long reports with a pointer", () => {
 
 interface FakeTx {
   createTask(task: unknown, input: unknown, options: unknown): Promise<number>;
-  doc(token: unknown, ...rest: unknown[]): Promise<{ jobs: Record<string, JobEntry> }>;
+  doc(token: unknown, ...rest: unknown[]): Promise<JobsState>;
+}
+
+/** The queue state the fake harness serves, mutated by the tools. */
+function queueState(overrides: Partial<JobsState> = {}): JobsState {
+  return { jobs: {}, queue: [], lease: null, ...overrides };
+}
+
+interface FakeHarnessLog {
+  roots: number;
+  resumes: number;
+  created: { jobId: string; mode: string }[];
 }
 
 interface FakeHarness {
@@ -94,10 +116,6 @@ interface FakeHarness {
   getTask(id: number, context: unknown): Promise<unknown>;
   root(context: unknown): Promise<unknown>;
   resume?(): void;
-  conversation?(
-    id: number,
-    context: unknown,
-  ): Promise<{ abort(context: unknown, options?: unknown): Promise<unknown> } | undefined>;
 }
 
 interface CapturedTool {
@@ -126,6 +144,40 @@ const liveSignal = (): { signal: AbortSignal } => ({
   signal: new AbortController().signal,
 });
 
+/**
+ * Fake harness over one JobsDoc state. The tx doc is the same object, so a
+ * claim writes through to what the next call reads.
+ */
+function buildHarness(state: JobsState, log?: FakeHarnessLog): FakeHarness {
+  return {
+    commit: async (change) => {
+      await change({
+        createTask: async (task, input) => {
+          assert.equal(task, ResearchJob);
+          const parsed = input as { jobId: string; mode: string };
+          log?.created.push({ jobId: parsed.jobId, mode: parsed.mode });
+          return 7;
+        },
+        doc: async () => state,
+      } as FakeTx);
+    },
+    snapshot: async (token) => {
+      if (token === JobsDoc) return state;
+      if (token === ReportDoc) return undefined;
+      return undefined;
+    },
+    getTask: async () => undefined,
+    root: async () => {
+      if (log !== undefined) log.roots += 1;
+    },
+    resume: () => {
+      if (log !== undefined) log.resumes += 1;
+    },
+  };
+}
+
+const noopLog = (): FakeHarnessLog => ({ roots: 0, resumes: 0, created: [] });
+
 function buildDeps(harness: FakeHarness, files?: ReportFiles): McpToolsDeps {
   return {
     harness: harness as unknown as Harness,
@@ -133,171 +185,199 @@ function buildDeps(harness: FakeHarness, files?: ReportFiles): McpToolsDeps {
     ...(files !== undefined ? { files } : {}),
     now: () => 1700000000000,
     uuid: () => "job-uuid",
-    sleep: async () => undefined,
-    pollMs: 1,
+    selfPid: 4242,
+    isAlive: () => true,
   };
 }
 
-test("research_submit blocks until the job completes and returns the report", async () => {
-  const jobsState: Record<string, JobEntry> = {};
+const filesCapture = (): { files: ReportFiles; writes: { path: string; content: string }[]; mkdirs: string[] } => {
   const writes: { path: string; content: string }[] = [];
   const mkdirs: string[] = [];
-  const sleeps: number[] = [];
-  const report = {
-    topic: "My Topic",
-    synthesis: "SYNTH",
-    unresolved: [],
-    writtenAt: "2026-12-01T00:00:00.000Z",
-  };
-  const harness: FakeHarness = {
-    commit: async (change) => {
-      await change({
-        createTask: async (task, input) => {
-          assert.equal(task, ResearchJob);
-          const parsed = input as { jobId: string; topic: string; mode: string };
-          assert.equal(parsed.jobId, "job-uuid");
-          assert.equal(parsed.topic, "topic");
-          assert.equal(parsed.mode, "light");
-          return 7;
-        },
-        doc: async () => ({ jobs: jobsState }),
-      } as FakeTx);
-    },
-    snapshot: async (token) => {
-      if (token === JobsDoc)
-        return {
-          jobs: { "job-uuid": { taskId: 7, topic: "My Topic", createdAt: 0, workerId: 9 } },
-        };
-      if (token === ReportDoc) return report;
-      return undefined;
-    },
-    getTask: async () => ({
-      state: { status: "terminal", outcome: { status: "completed", result: "SYNTH" } },
-    }),
-    root: async () => undefined,
-    resume: async () => undefined,
-  };
-  const files: ReportFiles = {
-    writeFile: async (path, content) => {
-      writes.push({ path, content });
-    },
-    mkdir: async (path) => {
-      mkdirs.push(String(path));
-    },
-  };
-  const { server, tools } = captureServer();
-  const deps = buildDeps(harness, files);
-  deps.sleep = async (ms) => {
-    sleeps.push(ms);
-  };
-  registerResearchTools(server as unknown as McpServer, deps);
-
-  const submit = tools.find((tool) => tool.name === "research_submit");
-  assert.ok(submit !== undefined);
-  const result = await submit.cb({ topic: "topic" }, liveSignal());
-  assert.equal(jobsState["job-uuid"]?.taskId, 7);
-  assert.equal(jobsState["job-uuid"]?.createdAt, 1700000000000);
-  assert.deepEqual(sleeps, [1]);
-  const expectedPath = reportPath("/home/x", "My Topic");
-  assert.equal(writes[0]?.path, expectedPath);
-  assert.ok(writes[0]?.content.includes("SYNTH"));
-  assert.equal(mkdirs[0], join(expectedPath, ".."));
-  assert.ok(result.content[0]?.text.includes("SYNTH"));
-});
-
-test("research_submit waits through pending states before returning", async () => {
-  const polled: unknown[] = [];
-  const sleeps: number[] = [];
-  const harness: FakeHarness = {
-    commit: async (change) => {
-      await change({
-        createTask: async () => 7,
-        doc: async () => ({ jobs: {} }),
-      } as FakeTx);
-    },
-    snapshot: async (token) => {
-      if (token === JobsDoc)
-        return { jobs: { "job-uuid": { taskId: 7, topic: "t", createdAt: 0, workerId: 9 } } };
-      if (token === ReportDoc)
-        return { topic: "t", synthesis: "S", unresolved: [], writtenAt: "x" };
-      return undefined;
-    },
-    getTask: async () => {
-      polled.push(1);
-      const state =
-        polled.length < 3
-          ? { status: "running", checkpoint: { phase: "sites", done: 0 } }
-          : { status: "terminal", outcome: { status: "completed", result: "S" } };
-      return { state };
-    },
-    root: async () => undefined,
-    resume: async () => undefined,
-  };
-  const { server, tools } = captureServer();
-  const files: ReportFiles = {
-    writeFile: async () => undefined,
-    mkdir: async () => undefined,
-  };
-  const deps = buildDeps(harness, files);
-  deps.sleep = async (ms) => {
-    sleeps.push(ms);
-  };
-  registerResearchTools(server as unknown as McpServer, deps);
-
-  const submit = tools.find((tool) => tool.name === "research_submit");
-  assert.ok(submit !== undefined);
-  const result = await submit.cb({ topic: "topic" }, liveSignal());
-  assert.equal(polled.length, 3);
-  assert.deepEqual(sleeps, [1, 1, 1]);
-  assert.ok(result.content[0]?.text.includes("S"));
-});
-
-test("research_submit surfaces a failed job instead of hanging", async () => {
-  const harness: FakeHarness = {
-    commit: async (change) => {
-      await change({
-        createTask: async () => 7,
-        doc: async () => ({ jobs: {} }),
-      } as FakeTx);
-    },
-    snapshot: async () => undefined,
-    getTask: async () => ({
-      state: {
-        status: "terminal",
-        outcome: { status: "failed", error: { message: "survey failed: boom" } },
+  return {
+    files: {
+      writeFile: async (path, content) => {
+        writes.push({ path, content });
       },
-    }),
-    root: async () => undefined,
-    resume: async () => undefined,
+      mkdir: async (path) => {
+        mkdirs.push(String(path));
+      },
+    },
+    writes,
+    mkdirs,
+  };
+};
+
+const tool = (tools: CapturedTool[], name: string): CapturedTool => {
+  const found = tools.find((candidate) => candidate.name === name);
+  assert.ok(found !== undefined, `tool ${name}`);
+  return found;
+};
+
+// ---------------------------------------------------------------------------
+// research_submit: queue and return, never block
+
+test("research_submit queues a free job, arms it, and returns its id", async () => {
+  const state = queueState();
+  const log = noopLog();
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state, log)));
+
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "My Topic", mode: "deep" }, liveSignal());
+  const text = result.content[0]?.text ?? "";
+
+  assert.ok(text.includes("job-uuid"));
+  assert.ok(text.includes("on the model now"));
+  assert.equal(state.queue.length, 0);
+  assert.equal(state.jobs["job-uuid"]?.topic, "My Topic");
+  assert.equal(state.jobs["job-uuid"]?.mode, "deep");
+  assert.equal(state.jobs["job-uuid"]?.createdAt, 1700000000000);
+  assert.equal(state.lease?.jobId, "job-uuid");
+  assert.equal(state.lease?.pid, 4242);
+  assert.deepEqual(log.created, [{ jobId: "job-uuid", mode: "deep" }]);
+  assert.equal(log.resumes, 1);
+});
+
+test("research_submit defaults to light mode and creates the root conversation", async () => {
+  const state = queueState();
+  const log = noopLog();
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state, log)));
+
+  const submit = tool(tools, "research_submit");
+  await submit.cb({ topic: "topic" }, liveSignal());
+  assert.deepEqual(log.created, [{ jobId: "job-uuid", mode: "light" }]);
+  assert.equal(log.roots, 1);
+});
+
+test("research_submit queues behind a live job and says how far it is", async () => {
+  const state = queueState({
+    jobs: {
+      ahead: { topic: "Ahead Topic", createdAt: 0, mode: "light", taskId: 7, workerId: 9 },
+    },
+    lease: { jobId: "ahead", pid: 4242, leasedAt: 0 },
+  });
+  const log = noopLog();
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state, log)));
+
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "Second Topic" }, liveSignal());
+  const text = result.content[0]?.text ?? "";
+
+  assert.ok(text.includes("position 2"));
+  assert.ok(text.includes("1 job(s) ahead"));
+  assert.deepEqual(state.queue, ["job-uuid"]);
+  assert.equal(state.lease?.jobId, "ahead");
+  assert.equal(log.resumes, 0);
+});
+
+test("research_submit refuses when the queue is full", async () => {
+  const jobs: Record<string, JobEntry> = {};
+  for (let index = 0; index < QUEUE_CAP; index += 1) {
+    jobs[`queued-${index}`] = { topic: `topic ${index}`, createdAt: 0, mode: "light" };
+  }
+  const state = queueState({
+    jobs,
+    queue: Object.keys(jobs),
+    lease: { jobId: "running", pid: 4242, leasedAt: 0 },
+  });
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state)));
+
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "One Too Many" }, liveSignal());
+  assert.ok(result.content[0]?.text.includes("queue is full"));
+  assert.equal(state.queue.length, QUEUE_CAP);
+  assert.equal(state.jobs["job-uuid"], undefined);
+});
+
+test("research_submit refuses a topic already queued", async () => {
+  const state = queueState({
+    jobs: {
+      ahead: { topic: "Qwen4 Speed", createdAt: 0, mode: "light" },
+      held: { topic: "Other", createdAt: 0, mode: "light", taskId: 7 },
+    },
+    queue: ["ahead"],
+    lease: { jobId: "held", pid: 4242, leasedAt: 0 },
+  });
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state)));
+
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "  qwen4   speed " }, liveSignal());
+  assert.ok(result.content[0]?.text.includes('already queued as job ahead'));
+  assert.equal(state.queue.length, 1);
+});
+
+test("research_submit queues a topic a running job is working on", async () => {
+  // The cap and the dedupe cover the queue only: revisiting a topic that is on
+  // the model now is a legitimate second question.
+  const state = queueState({
+    jobs: { running: { topic: "Same Topic", createdAt: 0, mode: "light", taskId: 7 } },
+    lease: { jobId: "running", pid: 4242, leasedAt: 0 },
+  });
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state)));
+
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "Same Topic" }, liveSignal());
+  assert.ok(result.content[0]?.text.includes("accepted"));
+  assert.deepEqual(state.queue, ["job-uuid"]);
+});
+
+test("research_submit still queues when the queue driver cannot claim", async () => {
+  const state = queueState({
+    jobs: { queued: { topic: "First", createdAt: 0, mode: "light" } },
+    queue: ["queued"],
+  });
+  const harness = buildHarness(state);
+  harness.commit = async (change) => {
+    await change({
+      createTask: async () => {
+        throw new Error("claim conflict");
+      },
+      doc: async () => state,
+    } as FakeTx);
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
 
-  const submit = tools.find((tool) => tool.name === "research_submit");
-  assert.ok(submit !== undefined);
-  const result = await submit.cb({ topic: "topic" }, liveSignal());
-  assert.ok(result.content[0]?.text.includes("failed: survey failed: boom"));
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "Second" }, liveSignal());
+  const text = result.content[0]?.text ?? "";
+  assert.ok(text.includes("accepted"));
+  assert.ok(text.includes("claim conflict"));
+  assert.deepEqual(state.queue, ["queued", "job-uuid"]);
 });
+
+test("research_submit reports the queue position from an unreadable state", async () => {
+  const state = queueState();
+  const harness = buildHarness(state);
+  harness.snapshot = async () => undefined;
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(harness));
+
+  const submit = tool(tools, "research_submit");
+  const result = await submit.cb({ topic: "topic" }, liveSignal());
+  assert.ok(result.content[0]?.text.includes("accepted"));
+});
+
+// ---------------------------------------------------------------------------
+// research_status
 
 test("research_status reports unknown jobs and live phases", async () => {
-  const entry: JobEntry = { taskId: 7, topic: "topic", createdAt: 0, workerId: 9 };
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async (token) => {
-      if (token === JobsDoc) return { jobs: { known: entry } };
-      return undefined;
-    },
-    getTask: async () => ({
-      state: { status: "running", checkpoint: { phase: "run", pass: 2 } },
-    }),
-    root: async () => undefined,
-    resume: async () => undefined,
-  };
+  const state = queueState({
+    jobs: { known: { topic: "topic", createdAt: 0, mode: "light", taskId: 7, workerId: 9 } },
+  });
+  const harness = buildHarness(state);
+  harness.getTask = async () => ({
+    state: { status: "running", checkpoint: { phase: "run", pass: 2 } },
+  });
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
 
-  const status = tools.find((tool) => tool.name === "research_status");
-  assert.ok(status !== undefined);
+  const status = tool(tools, "research_status");
   const missing = await status.cb({ jobId: "nope" }, liveSignal());
   assert.ok(missing.content[0]?.text.includes("No research job"));
 
@@ -305,25 +385,58 @@ test("research_status reports unknown jobs and live phases", async () => {
   assert.ok(live.content[0]?.text.includes("researching: pass 2"));
 });
 
-test("research_status works without a worker", async () => {
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async (token) => {
-      if (token === JobsDoc)
-        return { jobs: { known: { taskId: 7, topic: "topic", createdAt: 0 } } };
-      return undefined;
+test("research_status reports a queued job and who is ahead of it", async () => {
+  const state = queueState({
+    jobs: {
+      running: { topic: "First", createdAt: 0, mode: "light", taskId: 7 },
+      waiting: { topic: "Second", createdAt: 0, mode: "light" },
+      later: { topic: "Third", createdAt: 0, mode: "light" },
     },
-    getTask: async () => ({
-      state: { status: "terminal", outcome: { status: "completed", result: "r" } },
-    }),
-    root: async () => undefined,
-    resume: async () => undefined,
-  };
+    queue: ["waiting", "later"],
+    lease: { jobId: "running", pid: 4242, leasedAt: 0 },
+  });
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state)));
+
+  const status = tool(tools, "research_status");
+  const queued = await status.cb({ jobId: "waiting" }, liveSignal());
+  assert.ok(queued.content[0]?.text.includes("queued at position 1"));
+  assert.ok(queued.content[0]?.text.includes("1 job(s) ahead"));
+
+  const second = await status.cb({ jobId: "later" }, liveSignal());
+  assert.ok(second.content[0]?.text.includes("queued at position 2"));
+});
+
+test("research_status ticks the queue: a free slot starts the head", async () => {
+  const state = queueState({
+    jobs: { head: { topic: "Head Topic", createdAt: 0, mode: "light" } },
+    queue: ["head"],
+  });
+  const log = noopLog();
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state, log)));
+
+  const status = tool(tools, "research_status");
+  const result = await status.cb({ jobId: "head" }, liveSignal());
+
+  assert.equal(state.queue.length, 0);
+  assert.equal(state.lease?.jobId, "head");
+  assert.equal(log.resumes, 1);
+  assert.ok(result.content[0]?.text.includes("researching: pass 0"));
+});
+
+test("research_status works without a worker", async () => {
+  const state = queueState({
+    jobs: { known: { topic: "topic", createdAt: 0, mode: "light", taskId: 7 } },
+  });
+  const harness = buildHarness(state);
+  harness.getTask = async () => ({
+    state: { status: "terminal", outcome: { status: "completed", result: "r" } },
+  });
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
 
-  const status = tools.find((tool) => tool.name === "research_status");
-  assert.ok(status !== undefined);
+  const status = tool(tools, "research_status");
   const result = await status.cb({ jobId: "known" }, liveSignal());
   assert.ok(result.content[0]?.text.includes("done"));
 });
@@ -333,22 +446,15 @@ test("research_status survives terminal, failed, and missing task states", async
   // research_status crashed on state.checkpoint.phase. A failed terminal job
   // must surface its error instead.
   let state: unknown = { status: "terminal", outcome: { status: "completed", result: "r" } };
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async (token) => {
-      if (token === JobsDoc)
-        return { jobs: { known: { taskId: 7, topic: "topic", createdAt: 0 } } };
-      return undefined;
-    },
-    getTask: async () => (state === undefined ? undefined : { state }),
-    root: async () => undefined,
-    resume: async () => undefined,
-  };
+  const queue = queueState({
+    jobs: { known: { topic: "topic", createdAt: 0, mode: "light", taskId: 7 } },
+  });
+  const harness = buildHarness(queue);
+  harness.getTask = async () => (state === undefined ? undefined : { state });
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
 
-  const status = tools.find((tool) => tool.name === "research_status");
-  assert.ok(status !== undefined);
+  const status = tool(tools, "research_status");
 
   const terminal = await status.cb({ jobId: "known" }, liveSignal());
   assert.ok(terminal.content[0]?.text.includes("done"));
@@ -359,202 +465,160 @@ test("research_status survives terminal, failed, and missing task states", async
 
   state = undefined;
   const missing = await status.cb({ jobId: "known" }, liveSignal());
-  assert.ok(missing.content[0]?.text.includes("unknown"));
+  assert.ok(missing.content[0]?.text.includes("running"));
 });
 
+// ---------------------------------------------------------------------------
+// research_report
+
 test("research_report covers missing jobs, missing workers, and missing reports", async () => {
-  let jobs: Record<string, JobEntry> = {};
+  const state = queueState();
   let report: unknown = undefined;
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async (token) => {
-      if (token === JobsDoc) return { jobs };
-      if (token === ReportDoc) return report;
-      return undefined;
-    },
-    getTask: async () => undefined,
-    root: async () => undefined,
-    resume: async () => undefined,
+  const harness = buildHarness(state);
+  harness.snapshot = async (token) => {
+    if (token === JobsDoc) return state;
+    if (token === ReportDoc) return report;
+    return undefined;
   };
   const { server, tools } = captureServer();
   registerResearchTools(server as unknown as McpServer, buildDeps(harness));
 
-  const reportTool = tools.find((tool) => tool.name === "research_report");
-  assert.ok(reportTool !== undefined);
+  const reportTool = tool(tools, "research_report");
 
   const missingJob = await reportTool.cb({ jobId: "nope" }, liveSignal());
   assert.ok(missingJob.content[0]?.text.includes("No research job"));
 
-  jobs = { known: { taskId: 7, topic: "topic", createdAt: 0 } };
+  state.jobs["known"] = { topic: "topic", createdAt: 0, mode: "light", taskId: 7 };
   const noWorker = await reportTool.cb({ jobId: "known" }, liveSignal());
   assert.ok(noWorker.content[0]?.text.includes("has not started its worker"));
 
-  // worker exists but no report yet
-  jobs = { known: { taskId: 7, topic: "topic", createdAt: 0, workerId: 9 } };
+  state.jobs["known"] = { topic: "topic", createdAt: 0, mode: "light", taskId: 7, workerId: 9 };
   const notReady = await reportTool.cb({ jobId: "known" }, liveSignal());
   assert.ok(notReady.content[0]?.text.includes("no report yet"));
 });
 
 test("research_report writes the full report file and returns the bounded summary", async () => {
-  const writes: { path: string; content: string }[] = [];
-  const mkdirs: string[] = [];
-  const files: ReportFiles = {
-    writeFile: async (path, content) => {
-      writes.push({ path, content });
-    },
-    mkdir: async (path) => {
-      mkdirs.push(String(path));
-    },
-  };
+  const capture = filesCapture();
+  const state = queueState({
+    jobs: { known: { topic: "My Topic", createdAt: 0, mode: "light", taskId: 7, workerId: 9 } },
+  });
+  const harness = buildHarness(state);
   const report = {
     topic: "My Topic",
     synthesis: "SYNTH",
     unresolved: [{ question: "q1", attempts: "tried a" }],
     writtenAt: "2026-12-01T00:00:00.000Z",
   };
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async (token) => {
-      if (token === JobsDoc) {
-        return { jobs: { known: { taskId: 7, topic: "My Topic", createdAt: 0, workerId: 9 } } };
-      }
-      if (token === ReportDoc) return report;
-      return undefined;
-    },
-    getTask: async () => undefined,
-    root: async () => undefined,
-    resume: async () => undefined,
+  harness.snapshot = async (token) => {
+    if (token === JobsDoc) return state;
+    if (token === ReportDoc) return report;
+    return undefined;
   };
   const { server, tools } = captureServer();
-  registerResearchTools(server as unknown as McpServer, buildDeps(harness, files));
+  registerResearchTools(server as unknown as McpServer, buildDeps(harness, capture.files));
 
-  const reportTool = tools.find((tool) => tool.name === "research_report");
-  assert.ok(reportTool !== undefined);
+  const reportTool = tool(tools, "research_report");
   const result = await reportTool.cb({ jobId: "known" }, liveSignal());
 
   const expectedPath = reportPath("/home/x", "My Topic");
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0]?.path, expectedPath);
-  assert.ok(writes[0]?.content.includes("SYNTH"));
-  assert.equal(mkdirs.length, 1);
-  assert.equal(mkdirs[0], join(expectedPath, ".."));
+  assert.equal(capture.writes.length, 1);
+  assert.equal(capture.writes[0]?.path, expectedPath);
+  assert.ok(capture.writes[0]?.content.includes("SYNTH"));
+  assert.equal(capture.mkdirs.length, 1);
+  assert.equal(capture.mkdirs[0], join(expectedPath, ".."));
   assert.ok(result.content[0]?.text.includes("SYNTH"));
   assert.ok(result.content[0]?.text.includes("- q1"));
 });
 
-test("registerResearchTools registers all four tools", () => {
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async () => undefined,
-    getTask: async () => undefined,
-    root: async () => undefined,
-    resume: async () => undefined,
-  };
+// ---------------------------------------------------------------------------
+// research_resume
+
+test("research_resume is a restart path for a paused job and reports missing jobs", async () => {
+  const state = queueState({
+    jobs: { known: { topic: "t", createdAt: 0, mode: "light", taskId: 7 } },
+  });
+  const harness = buildHarness(state);
+  harness.getTask = async () => ({ state: { status: "sleeping", checkpoint: { phase: "run", pass: 1 } } });
+  const log = noopLog();
   const { server, tools } = captureServer();
-  registerResearchTools(server as unknown as McpServer, buildDeps(harness));
-  const names = tools.map((tool) => tool.name).toSorted();
+  registerResearchTools(
+    server as unknown as McpServer,
+    buildDeps({ ...harness, resume: () => { log.resumes += 1; } } as FakeHarness),
+  );
+
+  const resume = tool(tools, "research_resume");
+
+  const missing = await resume.cb({ jobId: "nope" }, liveSignal());
+  assert.ok(missing.content[0]?.text.includes("No research job"));
+  assert.deepEqual(log.resumes, 0);
+
+  const resumed = await resume.cb({ jobId: "known" }, liveSignal());
+  assert.ok(resumed.content[0]?.text.includes("resumed"));
+  assert.deepEqual(log.resumes, 1);
+});
+
+test("research_resume on a terminal job reports the outcome and does not wake", async () => {
+  const state = queueState({
+    jobs: { known: { topic: "t", createdAt: 0, mode: "light", taskId: 7 } },
+  });
+  const harness = buildHarness(state);
+  harness.getTask = async () => ({
+    state: { status: "terminal", outcome: { status: "failed", error: { message: "boom" } } },
+  });
+  const log = noopLog();
+  const { server, tools } = captureServer();
+  registerResearchTools(
+    server as unknown as McpServer,
+    buildDeps({
+      ...harness,
+      resume: () => {
+        log.resumes += 1;
+      },
+    } as FakeHarness),
+  );
+
+  const resume = tool(tools, "research_resume");
+  const result = await resume.cb({ jobId: "known" }, liveSignal());
+  assert.ok(result.content[0]?.text.includes("boom"));
+  assert.ok(result.content[0]?.text.includes("terminal"));
+  assert.deepEqual(log.resumes, 0);
+});
+
+test("research_resume on a queued job says the queue owns it", async () => {
+  const state = queueState({
+    jobs: { waiting: { topic: "t", createdAt: 0, mode: "light" } },
+    queue: ["waiting"],
+    lease: { jobId: "running", pid: 4242, leasedAt: 0 },
+  });
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state)));
+
+  const resume = tool(tools, "research_resume");
+  const result = await resume.cb({ jobId: "waiting" }, liveSignal());
+  assert.ok(result.content[0]?.text.includes("queued at position 1"));
+});
+
+test("research_resume on a queued job with no slot says queued", async () => {
+  const state = queueState({ jobs: { waiting: { topic: "t", createdAt: 0, mode: "light" } } });
+  const { server, tools } = captureServer();
+  registerResearchTools(server as unknown as McpServer, buildDeps(buildHarness(state)));
+
+  const resume = tool(tools, "research_resume");
+  const result = await resume.cb({ jobId: "waiting" }, liveSignal());
+  assert.ok(result.content[0]?.text.includes("is queued"));
+});
+
+test("registerResearchTools registers all four tools", () => {
+  const { server, tools } = captureServer();
+  registerResearchTools(
+    server as unknown as McpServer,
+    buildDeps(buildHarness(queueState(), noopLog())),
+  );
+  const names = tools.map((name) => name.name).toSorted();
   assert.deepEqual(names, [
     "research_report",
     "research_resume",
     "research_status",
     "research_submit",
   ]);
-});
-
-test("research_resume is the only restart path and reports missing jobs", async () => {
-  const resumes: number[] = [];
-  const harness: FakeHarness = {
-    commit: async () => undefined,
-    snapshot: async (token) => {
-      if (token === JobsDoc) return { jobs: { known: { taskId: 7, topic: "t", createdAt: 0 } } };
-      return undefined;
-    },
-    getTask: async () => undefined,
-    root: async () => undefined,
-    resume: () => {
-      resumes.push(1);
-    },
-  };
-  const { server, tools } = captureServer();
-  registerResearchTools(server as unknown as McpServer, buildDeps(harness));
-
-  const resume = tools.find((tool) => tool.name === "research_resume");
-  assert.ok(resume !== undefined);
-
-  const missing = await resume.cb({ jobId: "nope" }, liveSignal());
-  assert.ok(missing.content[0]?.text.includes("No research job"));
-  assert.deepEqual(resumes, []);
-
-  const resumed = await resume.cb({ jobId: "known" }, liveSignal());
-  assert.ok(resumed.content[0]?.text.includes("resumed"));
-  assert.deepEqual(resumes, [1]);
-});
-
-test("research_submit aborts the worker when the request is cancelled", async () => {
-  const aborts: number[] = [];
-  const controller = new AbortController();
-  controller.abort();
-  const harness: FakeHarness = {
-    commit: async (change) => {
-      await change({
-        createTask: async () => 7,
-        doc: async () => ({ jobs: {} }),
-      } as FakeTx);
-    },
-    snapshot: async (token) => {
-      if (token === JobsDoc)
-        return { jobs: { "job-uuid": { taskId: 7, topic: "t", createdAt: 0, workerId: 9 } } };
-      return undefined;
-    },
-    getTask: async () => ({ state: { status: "running", checkpoint: { phase: "sites" } } }),
-    root: async () => undefined,
-    resume: async () => undefined,
-    conversation: async () => ({
-      abort: async () => {
-        aborts.push(1);
-      },
-    }),
-  };
-  const { server, tools } = captureServer();
-  registerResearchTools(server as unknown as McpServer, buildDeps(harness));
-
-  const submit = tools.find((tool) => tool.name === "research_submit");
-  assert.ok(submit !== undefined);
-  const result = await submit.cb({ topic: "topic" }, { signal: controller.signal });
-  assert.ok(result.content[0]?.text.includes("aborted"));
-  assert.deepEqual(aborts, [1]);
-});
-
-test("research_submit ensures the root conversation exists before creating the task", async () => {
-  // Regression: research_submit attached tasks to ROOT_CONVERSATION_ID without
-  // creating it, so a fresh database rejected the submit with
-  // "Conversation 1 does not exist".
-  const events: string[] = [];
-  const harness: FakeHarness = {
-    commit: async (change) => {
-      events.push("commit");
-      await change({
-        createTask: async () => 7,
-        doc: async () => ({ jobs: {} }),
-      } as FakeTx);
-    },
-    snapshot: async () => undefined,
-    getTask: async () => ({
-      state: {
-        status: "terminal",
-        outcome: { status: "failed", error: { message: "test ends here" } },
-      },
-    }),
-    root: async () => {
-      events.push("root");
-    },
-    resume: async () => undefined,
-  };
-  const { server, tools } = captureServer();
-  registerResearchTools(server as unknown as McpServer, buildDeps(harness));
-
-  const submit = tools.find((tool) => tool.name === "research_submit");
-  assert.ok(submit !== undefined);
-  await submit.cb({ topic: "topic" }, liveSignal());
-  assert.deepEqual(events, ["root", "commit"]);
 });

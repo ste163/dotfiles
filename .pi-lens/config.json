@@ -1,5 +1,14 @@
 {
   "format": { "enabled": false },
   "autofix": { "enabled": false },
-  "actionableWarnings": { "autoFix": { "enabled": false } }
+  "actionableWarnings": { "autoFix": { "enabled": false } },
+  "astGrep": { "enabled": false },
+  "opengrep": { "enabled": false },
+  "typos": { "enabled": false },
+  "zizmor": { "enabled": false },
+  "fallow": { "enabled": false },
+  "complexity": { "enabled": false },
+  "lsp": {
+    "disabledServers": ["ast-grep", "opengrep", "typos", "zizmor", "fallow"]
+  }
 }

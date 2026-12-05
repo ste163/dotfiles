@@ -11,16 +11,21 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   DEFAULT_WORKER_MODEL,
+  FindingsDoc,
   formatSearchResults,
+  JobsDoc,
   MAX_PASSES,
   passPrompt,
   ReportDoc,
   ResearchJob,
   researchExtension,
   setResearchLogger,
+  synthesizePartialReport,
   workerAgent,
   WORKER_INSTRUCTIONS,
   createWorker,
+  type FindingsState,
+  type JobsState,
   type ResearchJobInput,
   type ResearchJobResult,
   type ResearchJobState,
@@ -190,13 +195,48 @@ const REPORT = {
   writtenAt: "2026-12-01T00:00:00.000Z",
 };
 
+const NO_FINDINGS: FindingsState = { sites: [] };
+
+/** A JobsDoc state with the slot leased to the job under test. */
+function leasedQueueState(jobId = "job"): JobsState {
+  return {
+    jobs: { [jobId]: { topic: "topic", createdAt: 0, mode: "deep", taskId: 1 } },
+    queue: ["next"],
+    lease: { jobId, pid: 4242, leasedAt: 0 },
+  };
+}
+
+/** A JobsDoc state with a free slot and one job waiting. */
+function idleQueueState(): JobsState {
+  return {
+    jobs: { job: { topic: "topic", createdAt: 0, mode: "deep" }, next: { topic: "n", createdAt: 0, mode: "light" } },
+    queue: ["next"],
+    lease: null,
+  };
+}
+
+interface ReportDocState {
+  topic: string;
+  synthesis: string;
+  unresolved: unknown[];
+  writtenAt: string;
+}
+
 /** Runs the pass phase with fakes wired the way the phase expects. */
 async function runPhase(
   checkpoint: ResearchJobState,
   report: unknown,
   settled: Settled,
   input: ResearchJobInput = INPUT,
-): Promise<{ commits: unknown[]; worker: FakeWorker; logs: string[] }> {
+  findings: FindingsState = NO_FINDINGS,
+  jobsState: JobsState = idleQueueState(),
+): Promise<{
+  commits: unknown[];
+  worker: FakeWorker;
+  logs: string[];
+  reportDoc: ReportDocState;
+  jobsState: JobsState;
+}> {
   const logs: string[] = [];
   setResearchLogger((message) => logs.push(message));
   try {
@@ -210,6 +250,17 @@ async function runPhase(
     };
     const commits: unknown[] = [];
     const conversations: number[] = [];
+    const reportDoc: ReportDocState = { topic: "", synthesis: "", unresolved: [], writtenAt: "" };
+
+    const fakeTx: FakeTx = {
+      scanConversations: async () => ({ items: [] }),
+      createConversation: async () => ({ id: WORKER_ID }),
+      doc: async (token: unknown) => {
+        if (token === ReportDoc) return reportDoc as never;
+        if (token === FindingsDoc) return findings as never;
+        return jobsState as never;
+      },
+    };
 
     const fakeRuntime = {
       conversation: async (id: number) => {
@@ -218,6 +269,7 @@ async function runPhase(
       },
       snapshot: async (token: unknown, ..._rest: unknown[]) => {
         if (token === ReportDoc) return report;
+        if (token === FindingsDoc) return findings;
         if (token === UsageDoc)
           return {
             models: { "steambox/swift-1.5-iq3_xxs": { input: 10, output: 5 } },
@@ -225,8 +277,9 @@ async function runPhase(
           };
         return undefined;
       },
+      now: () => 1700000000000,
       commit: async (change: (tx: FakeTx, current: unknown) => unknown) => {
-        commits.push(await change(emptyJobsTx(), undefined));
+        commits.push(await change(fakeTx, undefined));
       },
     };
 
@@ -248,7 +301,7 @@ async function runPhase(
       BACKGROUND_CONTEXT,
     );
     assert.equal(conversations[0], WORKER_ID);
-    return { commits, worker, logs };
+    return { commits, worker, logs, reportDoc, jobsState };
   } finally {
     setResearchLogger(undefined);
   }
@@ -316,7 +369,7 @@ test("light mode fails after its second pass without a report", async () => {
   });
 });
 
-test("an unsettled pass fails the job", async () => {
+test("an unsettled non-turn_limit pass fails the job with the reason", async () => {
   const result = await runPhase({ phase: "run", pass: 0 }, undefined, {
     status: "unanswered",
     reason: "model_error",
@@ -325,9 +378,100 @@ test("an unsettled pass fails the job", async () => {
     status: "terminal",
     outcome: {
       status: "failed",
-      error: { message: "pass 1 failed: unanswered" },
+      error: { message: "pass 1 failed: model_error" },
     },
   });
+  const line = result.logs.find((entry) => entry.includes("phase=pass:1"));
+  assert.ok(line !== undefined && line.includes("reason=model_error"));
+});
+
+test("turn_limit on a non-last pass advances the checkpoint", async () => {
+  const result = await runPhase({ phase: "run", pass: 1, workerId: WORKER_ID }, undefined, {
+    status: "unanswered",
+    reason: "turn_limit",
+  });
+  assert.deepEqual(result.commits[0], {
+    status: "running",
+    checkpoint: { phase: "run", pass: 2, workerId: WORKER_ID },
+  });
+  const line = result.logs.find((entry) => entry.includes("phase=pass:2"));
+  assert.ok(line !== undefined && line.includes("outcome=turn_limit"));
+});
+
+test("turn_limit on the last pass synthesizes a partial report from findings", async () => {
+  const findings: FindingsState = {
+    sites: [
+      {
+        title: "Alpha Site",
+        url: "https://alpha",
+        dateAccessed: "2026-12-01",
+        topic: "topic",
+        synthesis: "alpha synthesis text",
+      },
+    ],
+  };
+  const result = await runPhase(
+    { phase: "run", pass: MAX_PASSES - 1, workerId: WORKER_ID },
+    undefined,
+    { status: "unanswered", reason: "turn_limit" },
+    INPUT,
+    findings,
+  );
+  const commit = result.commits[0] as {
+    status: string;
+    outcome: { status: string; result: string };
+  };
+  assert.equal(commit.status, "terminal");
+  assert.equal(commit.outcome.status, "completed");
+  assert.ok(commit.outcome.result.includes("PARTIAL"));
+  assert.ok(commit.outcome.result.includes("Alpha Site"));
+  assert.ok(result.reportDoc.synthesis.includes("alpha synthesis text"));
+  assert.equal(result.reportDoc.topic, "topic");
+  assert.notEqual(result.reportDoc.writtenAt, "");
+});
+
+test("a report written before a turn_limit settle completes the job", async () => {
+  const result = await runPhase(
+    { phase: "run", pass: MAX_PASSES - 1, workerId: WORKER_ID },
+    REPORT,
+    { status: "unanswered", reason: "turn_limit" },
+  );
+  assert.deepEqual(result.commits[0], {
+    status: "terminal",
+    outcome: { status: "completed", result: "SYNTH" },
+  });
+});
+
+test("synthesizePartialReport marks partiality and renders every site", () => {
+  const text = synthesizePartialReport(
+    {
+      sites: [
+        {
+          title: "One",
+          url: "https://one",
+          dateAccessed: "d",
+          topic: "t",
+          synthesis: "one synthesis",
+        },
+        {
+          title: "Two",
+          url: "https://two",
+          dateAccessed: "d",
+          topic: "t",
+          synthesis: "two synthesis",
+        },
+      ],
+    },
+    3,
+  );
+  assert.ok(text.includes("PARTIAL"));
+  assert.ok(text.includes("3-pass"));
+  assert.ok(text.includes("One"));
+  assert.ok(text.includes("https://two"));
+  assert.ok(text.includes("two synthesis"));
+  const empty = synthesizePartialReport({ sites: [] }, 2);
+  assert.ok(empty.includes("PARTIAL"));
+  assert.ok(empty.includes("No findings"));
 });
 
 test("passes log timing and token metrics", async () => {
@@ -436,4 +580,103 @@ test("createWorker throws when the commit never ran", async () => {
     () => createWorker(castCreateRuntime(runtime), TASK_ID, INPUT, BACKGROUND_CONTEXT),
     /worker creation did not commit/,
   );
+});
+
+// ---------------------------------------------------------------------------
+// The worker-slot lease: one job on the model at a time.
+
+test("a completed pass frees the worker slot for the queued job", async () => {
+  const state = leasedQueueState("job");
+  await runPhase({ phase: "run", pass: 0, workerId: WORKER_ID }, REPORT, { status: "done" }, INPUT, NO_FINDINGS, state);
+  assert.equal(state.lease, null);
+  assert.deepEqual(state.queue, ["next"]);
+});
+
+test("a failed pass frees the worker slot", async () => {
+  const state = leasedQueueState("job");
+  await runPhase(
+    { phase: "run", pass: 0, workerId: WORKER_ID },
+    undefined,
+    { status: "unanswered", reason: "model_error" },
+    INPUT,
+    NO_FINDINGS,
+    state,
+  );
+  assert.equal(state.lease, null);
+});
+
+test("the last pass without a report frees the worker slot", async () => {
+  const state = leasedQueueState("job");
+  await runPhase(
+    { phase: "run", pass: MAX_PASSES - 1, workerId: WORKER_ID },
+    undefined,
+    { status: "done" },
+    INPUT,
+    NO_FINDINGS,
+    state,
+  );
+  assert.equal(state.lease, null);
+});
+
+test("a partial report frees the worker slot", async () => {
+  const state = leasedQueueState("job");
+  await runPhase(
+    { phase: "run", pass: MAX_PASSES - 1, workerId: WORKER_ID },
+    undefined,
+    { status: "unanswered", reason: "turn_limit" },
+    INPUT,
+    { sites: [] },
+    state,
+  );
+  assert.equal(state.lease, null);
+});
+
+test("a pass that continues keeps the slot leased", async () => {
+  // A next pass is still this job's work: the slot stays taken so no second
+  // job can start on the model beside it.
+  const state = leasedQueueState("job");
+  await runPhase(
+    { phase: "run", pass: 0, workerId: WORKER_ID },
+    undefined,
+    { status: "done" },
+    INPUT,
+    NO_FINDINGS,
+    state,
+  );
+  assert.equal(state.lease?.jobId, "job");
+});
+
+test("abort frees the worker slot", async () => {
+  const state = leasedQueueState("job");
+  const runtime: CreateWorkerRuntime = {
+    commit: async (change) => {
+      await change(
+        {
+          scanConversations: async () => ({ items: [] }),
+          createConversation: async () => ({ id: WORKER_ID }),
+          doc: async () => state,
+        } as unknown as CreateWorkerTx,
+        undefined,
+      );
+    },
+  };
+  await ResearchJob.definition.abort(
+    castTask({ phase: "run", pass: 0, workerId: WORKER_ID }) as never,
+    castCreateRuntime(runtime) as never,
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(state.lease, null);
+});
+
+test("JobsDoc migrates a version 1 state onto the queue and slot", () => {
+  const migrate = JobsDoc.definition.migrate;
+  assert.ok(migrate !== undefined);
+  const state = migrate({ jobs: { a: { topic: "t", createdAt: 0, mode: "light" } } }, 1) as JobsState;
+  assert.deepEqual(state.queue, []);
+  assert.equal(state.lease, null);
+  assert.equal(state.jobs["a"]?.topic, "t");
+});
+
+test("JobsDoc initial state has an empty queue and a free slot", () => {
+  assert.deepEqual(JobsDoc.definition.initial(), { jobs: {}, queue: [], lease: null });
 });
