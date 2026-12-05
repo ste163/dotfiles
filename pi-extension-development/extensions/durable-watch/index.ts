@@ -122,12 +122,16 @@ export function buildFooterParts(
 ): string[] {
   const parts: string[] = [];
   for (const agent of counts) {
+    // The colon rides inside the themed label span: an uncolored separator
+    // between label and state reads as a rendering glitch in the footer.
     if (agent.running > 0) {
       const running = `${agent.running} running (step ${agent.newestStep})`;
-      parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("accent", running)}`);
+      parts.push(
+        ` ${theme.fg("accent", `${agent.label}:`)} ${theme.fg("accent", running)}`,
+      );
     }
     if (agent.done > 0) {
-      parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("dim", `${agent.done} done`)}`);
+      parts.push(` ${theme.fg("accent", `${agent.label}:`)} ${theme.fg("dim", `${agent.done} done`)}`);
     }
   }
   return parts;
