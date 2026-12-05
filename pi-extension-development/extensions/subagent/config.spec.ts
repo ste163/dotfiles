@@ -75,8 +75,8 @@ test("readConfig rejects invalid output caps", () => {
 });
 
 test("readConfig defaults the deadline and honors overrides", () => {
-  assert.equal(DEFAULT_TIMEOUT_MS, 1800000);
-  assert.equal(readConfig({}).timeoutMs, 1800000);
+  assert.equal(DEFAULT_TIMEOUT_MS, 3600000);
+  assert.equal(readConfig({}).timeoutMs, 3600000);
   assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "300000" }).timeoutMs, 300000);
   assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "0" }).timeoutMs, 0);
   assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "abc" }).timeoutMs, DEFAULT_TIMEOUT_MS);

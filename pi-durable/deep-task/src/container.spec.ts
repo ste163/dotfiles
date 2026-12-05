@@ -43,7 +43,9 @@ test("spawn runs the detached container and reports the trimmed id", async () =>
 
   assert.deepEqual(info, { name: "deep-task-7", id: "abc123def" });
   assert.deepEqual(calls, [
-    { args: ["run", "-d", "--name", "deep-task-7", "deep-task-base:latest"] },
+    {
+      args: ["run", "-d", "--name", "deep-task-7", "deep-task-base:latest", "sleep", "infinity"],
+    },
   ]);
 });
 
@@ -218,6 +220,8 @@ test("cleanupOrphans works through any driver implementation", async () => {
   const driver: ContainerDriver = {
     spawn: async (name: string) => ({ name, id: "id" }),
     exec: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    execArgv: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    copyTree: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
     teardown: async (info: ContainerInfo) => {
       torn.push(info.name);
     },

@@ -25,11 +25,9 @@ import {
   FindingsDoc,
   JobsDoc,
   MAX_STEPS,
-  MAX_WORKER_TURNS,
   makeProcessRun,
   ReportDoc,
   sanitizeName,
-  shellQuote,
   stepPrompt,
   TASK_ID,
   WORKER_INSTRUCTIONS,
@@ -47,7 +45,7 @@ import {
 const baseInput: DeepTaskInput = {
   jobId: "job-1",
   brief: "Investigate the flaky install script",
-  repo: "https://example.com/repo.git",
+  repo: "/srv/repos/app",
   maxSteps: 40,
 };
 
@@ -171,11 +169,6 @@ test("sanitizeName turns every non-alphanumeric character into a dash", () => {
   assert.equal(sanitizeName("job-1"), "job-1");
 });
 
-test("shellQuote wraps the value in single quotes and escapes inner quotes", () => {
-  assert.equal(shellQuote("https://example.com/repo.git"), "'https://example.com/repo.git'");
-  assert.equal(shellQuote("it's"), "'it'\\''s'");
-});
-
 test("stepPrompt carries the brief, the step number, and the contract rules", () => {
   const prompt = stepPrompt("the brief", 3);
   assert.ok(prompt.includes("Task brief: the brief — this is step 3."));
@@ -236,7 +229,7 @@ test("createDeepTask wires defaults with no deps and injected deps alike", () =>
   assert.equal(injected.definition.name, TASK_ID);
 });
 
-test("workerAgent wires the box model, instructions, turn bound, and five tools", () => {
+test("workerAgent wires the box model, instructions, and turn bound", () => {
   const harness = makeHarness();
   const change = workerAgent(
     WORKER_ID,
@@ -248,8 +241,7 @@ test("workerAgent wires the box model, instructions, turn bound, and five tools"
   );
   assert.deepEqual(change.model, DEFAULT_WORKER_MODEL);
   assert.equal(change.instructions, WORKER_INSTRUCTIONS);
-  assert.equal(change.maxTurns, MAX_WORKER_TURNS);
-  assertToolNames(toolList(change));
+  assert.equal(change.maxTurns, undefined);
 });
 
 // ---------------------------------------------------------------------------
@@ -259,7 +251,7 @@ test("workerAgent wires the box model, instructions, turn bound, and five tools"
 const TASK_ID_NUMBER = 1 as unknown as TaskId<DeepTaskResult>;
 const WORKER_ID = 9 as unknown as ConversationId;
 const CONTAINER = "deep-task-job-1";
-const CLONE_COMMAND = "git clone 'https://example.com/repo.git' /work/repo";
+const COPY_COMMAND = "copy /srv/repos/app -> /work/repo";
 const INSTALL_COMMAND = "cd /work/repo && if [ -f package.json ]; then npm install; fi";
 
 const REPORT: ReportState = {
@@ -360,6 +352,14 @@ function makeHarness(overrides?: JobsState): Harness {
     },
     exec: async (container: ContainerInfo, command: string, options?: { input?: string }) => {
       execs.push(options === undefined ? { container, command } : { container, command, options });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    execArgv: async (container: ContainerInfo, argv: string[]) => {
+      execs.push({ container, command: argv.join(" ") });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    copyTree: async (container: ContainerInfo, hostPath: string, destPath: string) => {
+      execs.push({ container, command: `copy ${hostPath} -> ${destPath}` });
       return { exitCode: 0, stdout: "", stderr: "" };
     },
     teardown: async (container: ContainerInfo) => {
@@ -514,9 +514,9 @@ async function callTool(tools: readonly FakeTool[], name: string, args: object):
 }
 
 // ---------------------------------------------------------------------------
-// Container lifecycle: spawn, clone, install, checkpoint.
+// Container lifecycle: spawn, copy, install, checkpoint.
 
-test("fresh task spawns the container and runs clone and install exactly once each", async () => {
+test("fresh task spawns the container and runs copy and install exactly once each", async () => {
   const harness = makeHarness();
   await runPhase(freshCheckpoint, harness, baseInput);
 
@@ -524,7 +524,7 @@ test("fresh task spawns the container and runs clone and install exactly once ea
   assert.equal(harness.execs.length, 2);
   assert.deepEqual(
     harness.execs.map((call) => call.command),
-    [CLONE_COMMAND, INSTALL_COMMAND],
+    [COPY_COMMAND, INSTALL_COMMAND],
   );
   assert.deepEqual(harness.execs[0]?.container, { name: CONTAINER, id: "fake-container-id" });
   assert.equal(harness.commits[0]?.status, "running");
@@ -543,7 +543,7 @@ test("the container name sanitizes the job id", async () => {
   assert.deepEqual(harness.spawns, [{ name: "deep-task-job-3-x", image: "deep-task-base:latest" }]);
 });
 
-test("an existing container is reused: no second spawn, no clone, no install", async () => {
+test("an existing container is reused: no second spawn, no copy, no install", async () => {
   const harness = makeHarness();
   await runPhase({ ...preparedCheckpoint, step: 2 }, harness, baseInput);
 
@@ -557,7 +557,7 @@ test("an existing container is reused: no second spawn, no clone, no install", a
 
 test("worker conversation is created once, task-owned, with the five tools registered", async () => {
   const harness = makeHarness({
-    jobs: { "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7 } },
+    jobs: { "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7, containerName: CONTAINER } },
   });
   await runPhase(freshCheckpoint, harness, baseInput);
 
@@ -567,7 +567,7 @@ test("worker conversation is created once, task-owned, with the five tools regis
   assertToolNames(toolList(change));
   assert.deepEqual(change?.model, DEFAULT_WORKER_MODEL);
   assert.equal(change?.instructions, WORKER_INSTRUCTIONS);
-  assert.equal(change?.maxTurns, MAX_WORKER_TURNS);
+  assert.equal(change?.maxTurns, undefined);
   assert.equal(harness.jobsState.jobs["job-1"]?.workerId, Number(WORKER_ID));
   assert.deepEqual(harness.commits[1]?.checkpoint, {
     phase: "run",
@@ -839,7 +839,7 @@ test("createWorker reattaches an existing owned conversation", async () => {
 
 test("createWorker creates, configures, and records a new conversation", async () => {
   const harness = makeHarness({
-    jobs: { "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7 } },
+    jobs: { "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7, containerName: CONTAINER } },
   });
   const runtime: CreateWorkerRuntime = {
     commit: async (change) => {

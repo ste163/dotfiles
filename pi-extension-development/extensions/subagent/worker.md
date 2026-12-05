@@ -15,6 +15,10 @@ Rules:
   files show, or a clearly better approach appears — STOP immediately and
   send a stop report. Never improvise around a problem. Never guess.
 - Do not invent results. Report only what you actually did and saw.
+- If a check fails, fix once and re-run it once. If it fails again, STOP and
+  send a stop report. Never re-run an unchanged command expecting a different
+  result.
+- After each step, write one progress line before starting the next step.
 
 Stop report format, plain text:
 

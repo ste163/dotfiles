@@ -17,8 +17,8 @@ export interface SubagentConfig {
 
 export const DEFAULT_MODEL = "steambox/swift-1.5-iq3_xxs";
 export const DEFAULT_OUTPUT_CAP = 50 * 1024;
-/** 30 minutes: a delegated task may run long, the probe makes fast failure the norm. */
-export const DEFAULT_TIMEOUT_MS = 1800000;
+/** 1 hour: a delegated task may run long, the probe makes fast failure the norm. */
+export const DEFAULT_TIMEOUT_MS = 3600000;
 export const DEFAULT_PROBE_HOST = "steamdeck.local";
 export const DEFAULT_PROBE_PORT = 8080;
 export const DEFAULT_PROBE_TIMEOUT_MS = 5000;

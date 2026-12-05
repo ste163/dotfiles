@@ -22,7 +22,7 @@ process.
 
 ## Bounds
 
-- `SUBAGENT_TIMEOUT_MS` — hard per-task deadline, default 30 minutes. Past
+- `SUBAGENT_TIMEOUT_MS` — hard per-task deadline, default 1 hour. Past
   it the subagent is killed and the tool returns a failed result with the
   partial summary. A runaway task can never hold the model indefinitely.
 - Before spawning, the runner probes the model host with an IPv4 TCP connect.
@@ -36,7 +36,7 @@ Env-driven, read at load time:
 - `SUBAGENT_MODEL` — `provider/model` for the subagent pi, default
   `steambox/swift-1.5-iq3_xxs`.
 - `SUBAGENT_OUTPUT_CAP` — byte cap on the summary returned, default 50 KiB.
-- `SUBAGENT_TIMEOUT_MS` — per-task deadline in ms, default 1800000.
+- `SUBAGENT_TIMEOUT_MS` — per-task deadline in ms, default 3600000.
 - `SUBAGENT_PROBE_HOST` — model host probed for liveness before spawning,
   default `steamdeck.local`. Empty disables the probe.
 - `SUBAGENT_PROBE_PORT` — model host port, default 8080.

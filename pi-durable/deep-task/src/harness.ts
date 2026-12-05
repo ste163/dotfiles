@@ -28,7 +28,10 @@ import {
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_PROVIDER_ID,
+  STREAM_REQUEST_CEILING_MS,
 } from "./constants.ts";
+import { PodmanDriver } from "./container.ts";
+import { deepTaskExtension, makeProcessRun } from "./task.ts";
 
 export {
   DEFAULT_BASE_URL,
@@ -88,11 +91,25 @@ export function compactionSettings(): CompactionSettings {
 }
 
 export function harnessSettings(): HarnessSettings {
-  return { compaction: compactionSettings() };
+  return {
+    compaction: compactionSettings(),
+    // Not a bound on the work: a request that streams partials, or whose tool
+    // round runs, is never cut off — the stall watchdog in task.ts is what
+    // bounds a step, on silence rather than on length. This ceiling exists only
+    // to defeat the OpenAI SDK's hidden connect/response-headers default
+    // (`OpenAI.DEFAULT_TIMEOUT`, 600000 ms, applied when the option is
+    // omitted), which would fail a healthy slow model at 10 minutes of first
+    // byte. At the ceiling a provider that accepts the connection and never
+    // answers still fails the request, so the submission settles and the step
+    // takes its normal failure path.
+    stream: { timeoutMs: STREAM_REQUEST_CEILING_MS },
+  };
 }
 
 export function buildRegistry(): Registry {
-  return createRegistry();
+  const registry = createRegistry();
+  registry.install(deepTaskExtension({ driver: new PodmanDriver(makeProcessRun()) }));
+  return registry;
 }
 
 /** Injected opener seam; production passes Harness.open (see entry.ts). */

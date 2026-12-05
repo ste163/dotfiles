@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
@@ -37,17 +38,28 @@ function fakeHarness(results: ExecResult[], workspace = "/workspace/task"): Fake
       if (result === undefined) throw new Error(`unscripted exec call: ${command}`);
       return result;
     },
+    execArgv: async (_container: ContainerInfo, argv: string[]) => {
+      calls.push({ command: argv.join(" ") });
+      const result = results[calls.length - 1];
+      if (result === undefined) throw new Error(`unscripted exec call: ${argv.join(" ")}`);
+      return result;
+    },
+    copyTree: async (_container: ContainerInfo, _hostPath: string, _destPath: string) => {
+      const result = results[calls.length - 1];
+      if (result === undefined) throw new Error("unscripted copyTree call");
+      return result;
+    },
     teardown: async () => {},
     listByPrefix: async () => [],
   };
   const deps: WorkerToolDeps = {
     driver,
-    container,
     workspace,
-    writeFindings: async (text: string) => {
+    resolveContainer: async () => container,
+    writeFindings: async (_api: ToolExecutionApi, text: string) => {
       findings.push(text);
     },
-    writeReport: async (markdown: string) => {
+    writeReport: async (_api: ToolExecutionApi, markdown: string) => {
       reports.push(markdown);
     },
   };
