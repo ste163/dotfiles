@@ -72,12 +72,12 @@ test("fake pi exposes a void sendMessage", () => {
 
 test("footer part counts running jobs with the newest step", () => {
   const parts = buildFooterParts(AGENTS, { running: 2, newestStep: 7, done: 0 }, identityTheme);
-  assert.deepEqual(parts, [" durable-task  2 running (step 7)"]);
+  assert.deepEqual(parts, [" durable-task: 2 running (step 7)"]);
 });
 
 test("footer part counts finished jobs", () => {
   const parts = buildFooterParts(AGENTS, { running: 0, newestStep: 0, done: 1 }, identityTheme);
-  assert.deepEqual(parts, [" durable-task  1 done"]);
+  assert.deepEqual(parts, [" durable-task: 1 done"]);
 });
 
 test("footer is empty with no running and no finished jobs", () => {

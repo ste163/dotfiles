@@ -105,10 +105,10 @@ export function buildFooterParts(
   for (const agent of agents) {
     if (counts.running > 0) {
       const running = `${counts.running} running (step ${counts.newestStep})`;
-      parts.push(` ${theme.fg("accent", agent.label)}  ${theme.fg("accent", running)}`);
+      parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("accent", running)}`);
     }
     if (counts.done > 0) {
-      parts.push(` ${theme.fg("accent", agent.label)}  ${theme.fg("dim", `${counts.done} done`)}`);
+      parts.push(` ${theme.fg("accent", agent.label)}: ${theme.fg("dim", `${counts.done} done`)}`);
     }
   }
   return parts;
