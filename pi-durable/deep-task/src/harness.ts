@@ -106,9 +106,18 @@ export function harnessSettings(): HarnessSettings {
   };
 }
 
+/**
+ * The production podman driver: the podman CLI over real child processes.
+ * `buildRegistry` wires it into the task, and the boot sweep in entry.ts uses
+ * the same seam, so the server has exactly one podman driver construction.
+ */
+export function buildPodmanDriver(): PodmanDriver {
+  return new PodmanDriver(makeProcessRun());
+}
+
 export function buildRegistry(): Registry {
   const registry = createRegistry();
-  registry.install(deepTaskExtension({ driver: new PodmanDriver(makeProcessRun()) }));
+  registry.install(deepTaskExtension({ driver: buildPodmanDriver() }));
   return registry;
 }
 

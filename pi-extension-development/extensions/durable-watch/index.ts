@@ -34,7 +34,10 @@ const TERMINAL_STATUS = "terminal";
  * the session calls it directly or through MCP, where the name carries an
  * `mcp__<server>__` prefix (e.g. `mcp__deep_task__task_submit`).
  */
-export function isSubmitResult(toolName: string, agents: readonly AgentDescriptor[] = AGENTS): boolean {
+export function isSubmitResult(
+  toolName: string,
+  agents: readonly AgentDescriptor[] = AGENTS,
+): boolean {
   return agents.some((agent) => isSubmitTool(agent, toolName));
 }
 
@@ -93,7 +96,7 @@ const alertText = (alert: Alert): string => {
     `${alert.agent.label} job ${alert.jobId}${brief} finished. Pull its status and report with ` +
     `${status}('${alert.jobId}') and ${report}('${alert.jobId}'), then give a concise summary and stop.`
   );
-}
+};
 
 /**
  * The only slice of the theme the footer needs: the color renderer. Passing
@@ -111,27 +114,24 @@ export interface AgentCounts {
 }
 
 /**
- * Footer rows in the repo's hooks/plan-mode format: accent label, two
- * spaces, colored state. Label and running count are accent, a done count is
+ * Footer rows in the repo's hooks/plan-mode format: accent label, colon,
+ * colored state. Label and running count are accent, a done count is
  * dim; `error` stays reserved because this extension reports no failure
  * state. Pure: same counts in, same colored parts out.
  */
-export function buildFooterParts(
-  counts: readonly AgentCounts[],
-  theme: FooterTheme,
-): string[] {
+export function buildFooterParts(counts: readonly AgentCounts[], theme: FooterTheme): string[] {
   const parts: string[] = [];
   for (const agent of counts) {
     // The colon rides inside the themed label span: an uncolored separator
     // between label and state reads as a rendering glitch in the footer.
     if (agent.running > 0) {
       const running = `${agent.running} running (step ${agent.newestStep})`;
-      parts.push(
-        ` ${theme.fg("accent", `${agent.label}:`)} ${theme.fg("accent", running)}`,
-      );
+      parts.push(` ${theme.fg("accent", `${agent.label}:`)} ${theme.fg("accent", running)}`);
     }
     if (agent.done > 0) {
-      parts.push(` ${theme.fg("accent", `${agent.label}:`)} ${theme.fg("dim", `${agent.done} done`)}`);
+      parts.push(
+        ` ${theme.fg("accent", `${agent.label}:`)} ${theme.fg("dim", `${agent.done} done`)}`,
+      );
     }
   }
   return parts;

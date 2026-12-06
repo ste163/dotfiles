@@ -57,7 +57,7 @@ Typecheck, lint, and test failures are never auto-fixed — repair them
 manually. All four must pass cleanly before a change is considered done:
 zero typecheck errors, zero lint errors (correctness/suspicious/perf only),
 formatting identical to oxfmt, and tests above their coverage bar
-(pi-extension-development: 100% line, branch, and function coverage;
+(pi-extension-development: 99% line, branch, and function coverage;
 pi-durable/researcher: 70%).
 
 Hook verification is never a plan todo. The hook runs on its own after

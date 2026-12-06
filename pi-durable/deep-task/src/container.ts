@@ -94,10 +94,12 @@ export function makeTarPipe(spawnFn: PipeSpawner = spawn): RunPipe {
       };
       // One handler for every stream: before the settle it records the failure and
       // settles with it; after the settle the same handler swallows the error.
-      const streamFailure = (label: string) => (error: Error): void => {
-        stderr += `${label}: ${error instanceof Error ? error.message : String(error)}\n`;
-        settle(TAR_PIPE_FAILURE_EXIT_CODE);
-      };
+      const streamFailure =
+        (label: string) =>
+        (error: Error): void => {
+          stderr += `${label}: ${error instanceof Error ? error.message : String(error)}\n`;
+          settle(TAR_PIPE_FAILURE_EXIT_CODE);
+        };
       reader.stderr?.on("data", (chunk: Buffer) => {
         stderr += chunk.toString("utf8");
       });
@@ -207,11 +209,7 @@ export class PodmanDriver implements ContainerDriver {
   private readonly stdoutMaxBytes: number;
   private readonly stderrMaxBytes: number;
 
-  constructor(
-    runPodman: RunPodman,
-    caps: PodmanDriverCaps = {},
-    runPipe: RunPipe = makeTarPipe(),
-  ) {
+  constructor(runPodman: RunPodman, caps: PodmanDriverCaps = {}, runPipe: RunPipe = makeTarPipe()) {
     this.runPodman = runPodman;
     this.runPipe = runPipe;
     this.stdoutMaxBytes = caps.stdoutMaxBytes ?? DEFAULT_OUTPUT_CAP_BYTES;
@@ -311,4 +309,44 @@ export async function cleanupOrphans(driver: ContainerDriver, prefix: string): P
   const names = await driver.listByPrefix(prefix);
   await Promise.all(names.map((name) => driver.teardown({ name, id: "" })));
   return names;
+}
+
+/** Verdict on one prefix-matching container: true when the boot sweep may remove it. */
+export type SweepVerdict = (name: string) => Promise<boolean>;
+
+/** What the boot sweep did: containers removed, containers left alone. */
+export interface SweepCounts {
+  removed: number;
+  kept: number;
+}
+
+/**
+ * Boot-time orphan sweep: the prefix containers of a previous process, filtered
+ * per container by `isRemovable`. Unlike `cleanupOrphans` — the unconditional
+ * prefix teardown — this never removes a container whose job is still running,
+ * so a job that resumes after a restart keeps the container it works in.
+ *
+ * A verdict that rejects answers "keep": the sweep removes nothing it could not
+ * prove is finished. `teardown` swallows its own failures, so the sweep always
+ * settles with counts; only a `listByPrefix` failure rejects, to the caller that
+ * logs it.
+ */
+export async function sweepBootOrphans(
+  driver: ContainerDriver,
+  prefix: string,
+  isRemovable: SweepVerdict,
+): Promise<SweepCounts> {
+  const names = await driver.listByPrefix(prefix);
+  const verdicts = await Promise.all(
+    names.map(async (name): Promise<{ name: string; removable: boolean }> => {
+      try {
+        return { name, removable: await isRemovable(name) };
+      } catch {
+        return { name, removable: false };
+      }
+    }),
+  );
+  const removable = verdicts.filter((verdict) => verdict.removable);
+  await Promise.all(removable.map((verdict) => driver.teardown({ name: verdict.name, id: "" })));
+  return { removed: removable.length, kept: verdicts.length - removable.length };
 }

@@ -8,15 +8,17 @@
  */
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { Harness } from "@earendil-works/pi-durable";
+import { type TaskId, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { deepTaskDbPath, durableDirPath, openHarness } from "./harness.ts";
+import { type ContainerDriver, sweepBootOrphans } from "./container.ts";
+import { readConstants } from "./constants.ts";
+import { buildPodmanDriver, deepTaskDbPath, durableDirPath, openHarness } from "./harness.ts";
 import { deepTaskToolsDefaults, registerDeepTaskTools } from "./mcp-tools.ts";
-import { logSnippet, setTaskLogger, taskLog } from "./task.ts";
+import { JobsDoc, logSnippet, setTaskLogger, taskLog, type DeepTaskResult } from "./task.ts";
 
 /**
  * The production MCP server. Declares the logging capability so
@@ -24,10 +26,7 @@ import { logSnippet, setTaskLogger, taskLog } from "./task.ts";
  * client does not negotiate logging itself.
  */
 export function createDeepTaskServer(): McpServer {
-  return new McpServer(
-    { name: "deep-task", version: "0.1.0" },
-    { capabilities: { logging: {} } },
-  );
+  return new McpServer({ name: "deep-task", version: "0.1.0" }, { capabilities: { logging: {} } });
 }
 
 /** Open the durable harness on Node SQLite, wiring harness.ts's opener seam. */
@@ -101,6 +100,53 @@ function installProcessGuards(close: () => Promise<void>): void {
   });
 }
 
+/** The only durable task state the boot sweep reads: the status string. */
+type SweepTaskState = { status?: string };
+
+/**
+ * Boot-time reclaim of containers a previous process left behind, run exactly
+ * once before the server answers a single request.
+ *
+ * The ledger in `JobsDoc` is the authority on which container belongs to which
+ * job: a prefix container no ledger entry claims (a job-less leftover, e.g. a
+ * spawn whose submit was interrupted) is removed, and one whose job's task is
+ * terminal is removed. Every other container is kept — a job the engine can
+ * resume works in the container it already has, so a running job's container is
+ * never touched.
+ *
+ * Never fatal: a missing podman, a refused `ps`, a durable read that fails all
+ * end as one log line, and boot serves anyway. The sweep is read-only on the
+ * durable state.
+ */
+export async function runBootSweep(harness: Harness, driver: ContainerDriver): Promise<void> {
+  const prefix = readConstants().containerPrefix;
+  try {
+    const jobs = await harness.snapshot(JobsDoc, BACKGROUND_CONTEXT);
+    // Container name -> task id. `containerName` is the "" placeholder until
+    // the worker records the spawned container, so placeholders claim nothing.
+    const taskIds = new Map<string, number>();
+    for (const entry of Object.values(jobs?.jobs ?? {})) {
+      if (entry.containerName !== "") taskIds.set(entry.containerName, entry.taskId);
+    }
+    const counts = await sweepBootOrphans(driver, prefix, async (name) => {
+      const taskId = taskIds.get(name);
+      if (taskId === undefined) return true;
+      // SAFETY: the ledger persists the task id as a plain number minted by
+      // tx.createTask for DeepTask; TaskId is a brand over that same value.
+      const record = await harness.getTask(
+        taskId as unknown as TaskId<DeepTaskResult>,
+        BACKGROUND_CONTEXT,
+      );
+      return (record?.state as SweepTaskState | undefined)?.status === "terminal";
+    });
+    taskLogQuiet(`phase=sweep removed=${counts.removed} kept=${counts.kept}`);
+  } catch (error: unknown) {
+    // A sweep that cannot enumerate containers removed nothing, and boot
+    // continues: containers outlive the process that left them, by design.
+    taskLogQuiet(`phase=sweep ok=false error=${errorText(error)}`);
+  }
+}
+
 export async function main(): Promise<void> {
   const homeDir = homedir();
   mkdirSync(durableDirPath(homeDir), { recursive: true });
@@ -113,13 +159,18 @@ export async function main(): Promise<void> {
   // Stream job/phase/tool metrics to pi's MCP log channel (mcp.log) in real time.
   setTaskLogger((message: string) => {
     try {
-      server.sendLoggingMessage({ level: "info", logger: "deep-task", data: message }).catch(
-        () => undefined,
-      );
+      server
+        .sendLoggingMessage({ level: "info", logger: "deep-task", data: message })
+        .catch(() => undefined);
     } catch {
       // A closed transport cannot take the log call down with it.
     }
   });
+
+  // One boot sweep, before the transport: the prefix containers of a previous
+  // process are reclaimed here, never while a client is watching, and never by
+  // a path that can refuse to boot.
+  await runBootSweep(harness, buildPodmanDriver());
 
   // Guards before the transport: the first failure the process sees is answered
   // here, not by Node's default of dying on the spot.

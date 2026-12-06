@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import {
   defaultDeps,
+  defaultTcpConnect,
   makeProbe,
   wrapNodeSpawn,
   type NodeSpawn,
@@ -188,4 +189,78 @@ test("stdio-less children never reach the stream callbacks", () => {
 
   assert.deepEqual(out, []);
   assert.deepEqual(err, []);
+});
+
+/**
+ * A socket double for the real connector: an EventEmitter with the socket
+ * methods the connector uses. No socket is opened; a test emits `connect`,
+ * `error` or `timeout` itself.
+ */
+class FakeSocket extends EventEmitter {
+  timeouts: number[] = [];
+  destroyed = 0;
+  removed = 0;
+
+  setTimeout(ms: number): void {
+    this.timeouts.push(ms);
+  }
+
+  override removeAllListeners(): this {
+    this.removed += 1;
+    return super.removeAllListeners();
+  }
+
+  destroy(): this {
+    this.destroyed += 1;
+    return this;
+  }
+}
+
+const runConnector = (socket: FakeSocket) => {
+  const outcomes: { ok: boolean; error?: string }[] = [];
+  const handle = defaultTcpConnect(() => socket)("box", 8080, 40, (outcome) =>
+    outcomes.push(outcome),
+  );
+  return { outcomes, handle };
+};
+
+test("the real connector reports a completed connection once", () => {
+  const socket = new FakeSocket();
+  const { outcomes } = runConnector(socket);
+
+  socket.emit("connect");
+  socket.emit("connect");
+
+  assert.deepEqual(outcomes, [{ ok: true }]);
+  assert.deepEqual(socket.timeouts, [40]);
+  assert.equal(socket.destroyed, 1);
+  assert.equal(socket.removed, 1);
+});
+
+test("the real connector reports a connection error's text", () => {
+  const socket = new FakeSocket();
+  const { outcomes } = runConnector(socket);
+
+  socket.emit("error", new Error("connect ECONNREFUSED"));
+
+  assert.deepEqual(outcomes, [{ ok: false, error: "connect ECONNREFUSED" }]);
+});
+
+test("the real connector reports a timeout", () => {
+  const socket = new FakeSocket();
+  const { outcomes } = runConnector(socket);
+
+  socket.emit("timeout");
+
+  assert.deepEqual(outcomes, [{ ok: false, error: "probe timeout" }]);
+});
+
+test("tearing the attempt down settles it as aborted, once", () => {
+  const socket = new FakeSocket();
+  const { outcomes, handle } = runConnector(socket);
+
+  handle.destroy();
+  socket.emit("connect");
+
+  assert.deepEqual(outcomes, [{ ok: false, error: "probe aborted" }]);
 });

@@ -374,9 +374,11 @@ export async function createWorker(
     const created = await tx.createConversation({
       ownership: { kind: "task", taskId },
     });
-    await (
-      deps.configureFn ?? configure
-    )(tx, created.id, workerAgent(created.id, input.jobId, runtime, context, deps, container));
+    await (deps.configureFn ?? configure)(
+      tx,
+      created.id,
+      workerAgent(created.id, input.jobId, runtime, context, deps, container),
+    );
     const jobs = await tx.doc(JobsDoc);
     const entry = jobs.jobs[input.jobId];
     if (entry !== undefined) {
@@ -597,7 +599,14 @@ async function runStep(
     context,
   });
   const settled = await waitForSubmission(submission, context, stopWatchdog);
-  await logStepUsage(runtime, workerId, context, task.input.jobId, stepNumber, Date.now() - started);
+  await logStepUsage(
+    runtime,
+    workerId,
+    context,
+    task.input.jobId,
+    stepNumber,
+    Date.now() - started,
+  );
   if (settled.status !== "done") {
     await teardownBestEffort(deps.driver, checkpoint.containerId, task.input.jobId);
     await runtime.commit(
@@ -807,7 +816,9 @@ export function createDeepTask(deps: Partial<DeepTaskDeps> = {}): DeepTaskDefini
           );
           if (spawned === undefined) return;
           container = spawned;
-          taskLog(`job=${jobId} phase=spawn container=${container.name} ms=${Date.now() - spawnStart}`);
+          taskLog(
+            `job=${jobId} phase=spawn container=${container.name} ms=${Date.now() - spawnStart}`,
+          );
 
           const copyStart = Date.now();
           const copy = await setup("copy", () =>
@@ -836,7 +847,9 @@ export function createDeepTask(deps: Partial<DeepTaskDeps> = {}): DeepTaskDefini
           if (install === undefined) return;
           if (install.exitCode !== 0) {
             const stderr = logSnippet(install.stderr);
-            taskLog(`job=${jobId} phase=install ok=false exit=${install.exitCode} stderr=${stderr}`);
+            taskLog(
+              `job=${jobId} phase=install ok=false exit=${install.exitCode} stderr=${stderr}`,
+            );
             await teardownBestEffort(wired.driver, containerName, jobId);
             await runtime.commit(
               failedCommit(`install failed: exit ${install.exitCode}: ${stderr}`, null),
@@ -923,9 +936,7 @@ export function makeProcessRun(spawnFn: Spawner = spawn): RunPodman {
  * the jobs ledger keys entries by job id, and the worker conversation is the
  * only handle a registry-level tool has on its own job.
  */
-async function jobRecordFor(
-  api: ToolExecutionApi,
-): Promise<[string, JobEntry] | undefined> {
+async function jobRecordFor(api: ToolExecutionApi): Promise<[string, JobEntry] | undefined> {
   const jobs = await api.snapshot(JobsDoc, BACKGROUND_CONTEXT);
   if (jobs === undefined) return undefined;
   const entries: [string, JobEntry][] = Object.entries(jobs.jobs);

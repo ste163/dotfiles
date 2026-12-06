@@ -229,7 +229,7 @@ test("createDeepTask wires defaults with no deps and injected deps alike", () =>
   assert.equal(injected.definition.name, TASK_ID);
 });
 
-test("workerAgent wires the box model, instructions, and turn bound", () => {
+test("workerAgent wires the box model and instructions with no turn limit", () => {
   const harness = makeHarness();
   const change = workerAgent(
     WORKER_ID,
@@ -304,7 +304,10 @@ interface FakeTx {
     cursor?: unknown,
   ): Promise<{ items: { id: number }[] }>;
   createConversation(options: { ownership: ConversationOwnership }): Promise<{ id: number }>;
-  doc(token: unknown, ...rest: unknown[]): Promise<Draft<FindingsState> | Draft<ReportState> | Draft<JobsState>>;
+  doc(
+    token: unknown,
+    ...rest: unknown[]
+  ): Promise<Draft<FindingsState> | Draft<ReportState> | Draft<JobsState>>;
 }
 
 interface Harness {
@@ -389,10 +392,15 @@ function makeHarness(overrides?: JobsState): Harness {
   };
   const runtime = {
     commit: async (
-      change: (tx: FakeTx, current: unknown) => FakeCommit | undefined | Promise<FakeCommit | undefined>,
+      change: (
+        tx: FakeTx,
+        current: unknown,
+      ) => FakeCommit | undefined | Promise<FakeCommit | undefined>,
     ) => {
       const tx: FakeTx = {
-        scanConversations: async () => ({ items: owns.length > 0 && workerVisible ? [{ id: Number(WORKER_ID) }] : [] }),
+        scanConversations: async () => ({
+          items: owns.length > 0 && workerVisible ? [{ id: Number(WORKER_ID) }] : [],
+        }),
         createConversation: async () => ({ id: Number(WORKER_ID) }),
         doc: async (token: unknown) => {
           if (token === FindingsDoc) return findingsDoc as Draft<FindingsState>;
@@ -461,10 +469,18 @@ function castTask(
 }
 
 /** Run the `run` phase against the harness with the given checkpoint and input. */
-async function runPhase(checkpoint: DeepTaskState, harness: Harness, input: DeepTaskInput): Promise<void> {
+async function runPhase(
+  checkpoint: DeepTaskState,
+  harness: Harness,
+  input: DeepTaskInput,
+): Promise<void> {
   const task = castTask(checkpoint, input);
   const definition = createDeepTask(harness.deps);
-  await definition.definition.phases.run(task as never, castRuntime(harness.runtime), BACKGROUND_CONTEXT);
+  await definition.definition.phases.run(
+    task as never,
+    castRuntime(harness.runtime),
+    BACKGROUND_CONTEXT,
+  );
 }
 
 const freshCheckpoint: DeepTaskState = {
@@ -555,9 +571,11 @@ test("an existing container is reused: no second spawn, no copy, no install", as
 // ---------------------------------------------------------------------------
 // Worker conversation: created once, task-owned, five tools, jobs ledger.
 
-test("worker conversation is created once, task-owned, with the five tools registered", async () => {
+test("worker conversation is created once, task-owned, with the five tools and no turn limit", async () => {
   const harness = makeHarness({
-    jobs: { "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7, containerName: CONTAINER } },
+    jobs: {
+      "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7, containerName: CONTAINER },
+    },
   });
   await runPhase(freshCheckpoint, harness, baseInput);
 
@@ -762,11 +780,14 @@ async function runAbort(checkpoint: DeepTaskState): Promise<{
   const commits: FakeCommit[] = [];
   const runtime = {
     commit: async (change: (tx: FakeTx, current: unknown) => FakeCommit | undefined) => {
-      const result = await change({
-        scanConversations: async () => ({ items: [] }),
-        createConversation: async () => ({ id: Number(WORKER_ID) }),
-        doc: async () => ({ jobs: {} }),
-      } as never, undefined);
+      const result = await change(
+        {
+          scanConversations: async () => ({ items: [] }),
+          createConversation: async () => ({ id: Number(WORKER_ID) }),
+          doc: async () => ({ jobs: {} }),
+        } as never,
+        undefined,
+      );
       if (result !== undefined) commits.push(result);
     },
     snapshot: async () => undefined,
@@ -798,7 +819,10 @@ test("abort with no container tears nothing down", async () => {
 
 interface CreateWorkerRuntime {
   commit(
-    change: (tx: FakeTx, current: unknown) => FakeCommit | undefined | Promise<FakeCommit | undefined>,
+    change: (
+      tx: FakeTx,
+      current: unknown,
+    ) => FakeCommit | undefined | Promise<FakeCommit | undefined>,
     context: Context,
   ): Promise<void>;
 }
@@ -839,7 +863,9 @@ test("createWorker reattaches an existing owned conversation", async () => {
 
 test("createWorker creates, configures, and records a new conversation", async () => {
   const harness = makeHarness({
-    jobs: { "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7, containerName: CONTAINER } },
+    jobs: {
+      "job-1": { taskId: 1, brief: "brief", repo: "repo", createdAt: 7, containerName: CONTAINER },
+    },
   });
   const runtime: CreateWorkerRuntime = {
     commit: async (change) => {

@@ -63,7 +63,7 @@ interface TaskRecord {
  * Flatten one SQLite row. A row whose record is missing, unparseable, or has
  * no jobId is skipped: without the UUID the tools cannot speak to the job.
  */
-const toJobRow = (row: Record<string, SQLOutputValue>): JobRow | undefined => {
+export const toJobRow = (row: Record<string, SQLOutputValue>): JobRow | undefined => {
   const record = row["record"];
   const status = row["status"];
   const step = row["step"];
@@ -87,19 +87,45 @@ const toJobRow = (row: Record<string, SQLOutputValue>): JobRow | undefined => {
   return { jobId, status, brief: typeof brief === "string" ? brief : "", step };
 };
 
+/** The subset of a prepared statement the query needs. */
+export interface JobStatement {
+  all(kind: string): Record<string, SQLOutputValue>[];
+}
+
+/** The subset of a SQLite connection the query needs. */
+export interface JobDatabase {
+  prepare(sql: string): JobStatement;
+  close(): void;
+}
+
+/** Open one agent database. Injectable so the query needs no real file. */
+export type OpenDatabase = (dbPath: string) => JobDatabase;
+
+/** Open the agent database read-only through node:sqlite. */
+export const openDatabase: OpenDatabase = (dbPath) =>
+  // SAFETY: `DatabaseSync` exposes exactly `prepare`/`close`, and a prepared
+  // statement's `all()` returns one record per row keyed by column name, which
+  // is the shape `JobDatabase` names.
+  new DatabaseSync(dbPath, { readOnly: true }) as unknown as JobDatabase;
+
+/** Build the job query over an injectable database opener. */
+export const makeQueryJobs =
+  (open: OpenDatabase): QueryJobs =>
+  (dbPath, kind) => {
+    const db = open(dbPath);
+    try {
+      return db
+        .prepare(SELECT_JOBS)
+        .all(kind)
+        .map(toJobRow)
+        .filter((row): row is JobRow => row !== undefined);
+    } finally {
+      db.close();
+    }
+  };
+
 /** Query the agent database read-only through node:sqlite. */
-export const queryJobs: QueryJobs = (dbPath, kind) => {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    return db
-      .prepare(SELECT_JOBS)
-      .all(kind)
-      .map(toJobRow)
-      .filter((row): row is JobRow => row !== undefined);
-  } finally {
-    db.close();
-  }
-};
+export const queryJobs: QueryJobs = makeQueryJobs(openDatabase);
 
 /** setInterval with a clearer, unref'd so it never keeps the process alive. */
 export const makeInterval: MakeInterval = (fn, ms) => {

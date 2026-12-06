@@ -50,9 +50,26 @@ export type TcpConnect = (
 /** Probes a model host by TCP connect, resolving (never rejecting) with the outcome. */
 export type ProbeFn = (host: string, port: number, timeoutMs: number) => Promise<ProbeResult>;
 
-export function defaultTcpConnect(): TcpConnect {
+/**
+ * The subset of `net.createConnection` the connector needs. Injectable so the
+ * connector itself is unit-testable without opening a real socket.
+ */
+export type ConnectSocket = (options: { host: string; port: number; family: 4 }) => {
+  setTimeout(ms: number): void;
+  on(event: "connect" | "timeout", listener: () => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  removeAllListeners(): void;
+  destroy(): void;
+};
+
+// SAFETY: `net.createConnection` returns a `Socket` whose methods return
+// `this`; every member of this structural subset is present with compatible
+// parameters, and a `this`-returning method satisfies a `void` return type.
+const DEFAULT_CONNECT = createConnection as unknown as ConnectSocket;
+
+export function defaultTcpConnect(connect: ConnectSocket = DEFAULT_CONNECT): TcpConnect {
   return (host, port, timeoutMs, onOutcome) => {
-    const socket = createConnection({ host, port, family: 4 });
+    const socket = connect({ host, port, family: 4 });
     let settled = false;
     const settle = (outcome: { ok: true } | { ok: false; error: string }) => {
       if (settled) return;

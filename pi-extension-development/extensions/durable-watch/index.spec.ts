@@ -3,7 +3,13 @@ import { test } from "node:test";
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import { AGENTS } from "./config.ts";
 import type { DurableWatchDeps } from "./deps.ts";
-import { type AgentCounts, type FooterTheme, buildFooterParts, durableWatchExtension, isSubmitResult } from "./index.ts";
+import {
+  type AgentCounts,
+  type FooterTheme,
+  buildFooterParts,
+  durableWatchExtension,
+  isSubmitResult,
+} from "./index.ts";
 import type { JobRow } from "./deps.ts";
 
 type Factory = ReturnType<typeof durableWatchExtension>;
@@ -64,12 +70,19 @@ const createFakePi = (): FakePi => {
   };
 };
 
-/** The context the extension reads: UI availability and idle state. */
-const createCtx = (opts: { hasUI?: boolean; idle?: boolean } = {}) => ({
+/**
+ * The context the extension reads: UI availability, idle state, and the
+ * footer sink. The extension renders the footer through the handler context
+ * (`ctx.ui.setStatus`), not `pi.ui`, so the fake context writes into the fake
+ * pi's recorded status calls.
+ */
+const createCtx = (pi: FakePi, opts: { hasUI?: boolean; idle?: boolean } = {}) => ({
   hasUI: opts.hasUI ?? true,
   isIdle: () => opts.idle ?? true,
   ui: {
-    setStatus: (_key: string, _text: string | undefined) => undefined,
+    setStatus: (key: string, text: string | undefined) => {
+      pi.statusCalls.push({ key, text });
+    },
     theme: identityTheme,
   },
 });
@@ -77,17 +90,23 @@ const createCtx = (opts: { hasUI?: boolean; idle?: boolean } = {}) => ({
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const JOB = "12345678-1234-1234-1234-1234567890ab";
-const RESEARCH_DB = "/db/research.sqlite";
-const TASK_DB = "/db/deep-task.sqlite";
+const OTHER_JOB = "87654321-4321-4321-4321-4321567890ab";
 
-/** Deps whose databases answer with fixed rows per agent. */
+/** tasks.kind of the two watched agents; the row map is keyed by these. */
+const TASK_KIND = "deep-task";
+const RESEARCH_KIND = "research.job";
+
+/**
+ * Deps whose databases answer with fixed rows per agent kind, so no test
+ * depends on where the database actually lives on this machine.
+ */
 const rowDeps = (
   rows: Partial<Record<string, JobRow[]>>,
   opts: { throwOn?: string; intervalFires?: (fn: () => void) => void } = {},
 ): DurableWatchDeps => ({
-  queryJobs: async (dbPath: string) => {
-    if (opts.throwOn === dbPath) throw new Error("locked db");
-    return rows[dbPath] ?? [];
+  queryJobs: async (_dbPath: string, kind: string) => {
+    if (opts.throwOn === kind) throw new Error("locked db");
+    return rows[kind] ?? [];
   },
   makeInterval: (fn) => {
     if (opts.intervalFires !== undefined) opts.intervalFires(fn);
@@ -103,11 +122,7 @@ const row = (jobId: string, status: string, brief: string, step: number): JobRow
 });
 
 /** Start the extension and drive its first poll. */
-const start = async (
-  deps: DurableWatchDeps,
-  pi: FakePi,
-  ctx = createCtx(),
-): Promise<void> => {
+const start = async (deps: DurableWatchDeps, pi: FakePi, ctx = createCtx(pi)): Promise<void> => {
   durableWatchExtension(deps)(pi as unknown as Pi);
   await pi.handlers.session_start?.({} as never, ctx as never);
   await settle();
@@ -159,7 +174,10 @@ test("footer part counts running jobs with the newest step", () => {
 });
 
 test("footer part counts finished jobs", () => {
-  const parts = buildFooterParts([{ label: "research", running: 0, newestStep: 0, done: 1 }], identityTheme);
+  const parts = buildFooterParts(
+    [{ label: "research", running: 0, newestStep: 0, done: 1 }],
+    identityTheme,
+  );
   assert.deepEqual(parts, [" research: 1 done"]);
 });
 
@@ -208,11 +226,15 @@ test("isSubmitResult ignores other tools", () => {
 
 test("an owned running job shows in the footer with its step", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "running", "Qwen4 speed", 3)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "running", "Qwen4 speed", 3)] });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
-    { toolName: "mcp__researcher__research_submit", isError: false, content: [{ type: "text", text: `queued job ${JOB}` }] } as never,
-    createCtx() as never,
+    {
+      toolName: "mcp__researcher__research_submit",
+      isError: false,
+      content: [{ type: "text", text: `queued job ${JOB}` }],
+    } as never,
+    createCtx(pi) as never,
   );
   await settle();
 
@@ -223,11 +245,15 @@ test("an owned running job shows in the footer with its step", async () => {
 
 test("a finished owned job wakes an idle session with its agent's tools", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "terminal", "Qwen4 speed", 4)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "Qwen4 speed", 4)] });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
-    { toolName: "research_submit", isError: false, content: [{ type: "text", text: `job ${JOB} accepted` }] } as never,
-    createCtx() as never,
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: `job ${JOB} accepted` }],
+    } as never,
+    createCtx(pi) as never,
   );
   await settle();
 
@@ -242,11 +268,15 @@ test("a finished owned job wakes an idle session with its agent's tools", async 
 
 test("a finished owned job steers a running turn", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [TASK_DB]: [row(JOB, "terminal", "build the thing", 9)] });
-  await start(deps, pi, createCtx({ idle: false }));
+  const deps = rowDeps({ [TASK_KIND]: [row(JOB, "terminal", "build the thing", 9)] });
+  await start(deps, pi, createCtx(pi, { idle: false }));
   await pi.handlers.tool_result?.(
-    { toolName: "mcp__deep_task__task_submit", isError: false, content: [{ type: "text", text: JOB }] } as never,
-    createCtx({ idle: false }) as never,
+    {
+      toolName: "mcp__deep_task__task_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
+    createCtx(pi, { idle: false }) as never,
   );
   await settle();
 
@@ -258,24 +288,28 @@ test("a finished owned job steers a running turn", async () => {
 
 test("each owned job wakes the session exactly once", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "terminal", "topic", 1)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "topic", 1)] });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
-    { toolName: "research_submit", isError: false, content: [{ type: "text", text: JOB }] } as never,
-    createCtx() as never,
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
+    createCtx(pi) as never,
   );
   await settle();
   assert.equal(pi.sent.length, 1);
 
   // Later polls see the same terminal row and stay quiet.
-  pi.handlers.session_start?.({} as never, createCtx() as never);
+  pi.handlers.session_start?.({} as never, createCtx(pi) as never);
   await settle();
   assert.equal(pi.sent.length, 1);
 });
 
 test("jobs owned by other sessions never alert", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "terminal", "topic", 2)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "topic", 2)] });
   await start(deps, pi);
   await settle();
   assert.deepEqual(pi.sent, []);
@@ -284,11 +318,11 @@ test("jobs owned by other sessions never alert", async () => {
 
 test("an errored submit claims nothing", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "terminal", "topic", 2)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "topic", 2)] });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
     { toolName: "research_submit", isError: true, content: [{ type: "text", text: JOB }] } as never,
-    createCtx() as never,
+    createCtx(pi) as never,
   );
   await settle();
   assert.deepEqual(pi.sent, []);
@@ -296,11 +330,15 @@ test("an errored submit claims nothing", async () => {
 
 test("a submit result with no job id claims nothing", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "terminal", "topic", 2)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "topic", 2)] });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
-    { toolName: "research_submit", isError: false, content: [{ type: "text", text: "no uuid here" }] } as never,
-    createCtx() as never,
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: "no uuid here" }],
+    } as never,
+    createCtx(pi) as never,
   );
   await settle();
   assert.deepEqual(pi.sent, []);
@@ -308,11 +346,14 @@ test("a submit result with no job id claims nothing", async () => {
 
 test("a broken agent database is skipped and the session hears nothing", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [TASK_DB]: [row(JOB, "running", "brief", 1)] }, { throwOn: RESEARCH_DB });
+  const deps = rowDeps(
+    { [TASK_KIND]: [row(JOB, "running", "brief", 1)] },
+    { throwOn: RESEARCH_KIND },
+  );
   await start(deps, pi);
   await pi.handlers.tool_result?.(
     { toolName: "task_submit", isError: false, content: [{ type: "text", text: JOB }] } as never,
-    createCtx() as never,
+    createCtx(pi) as never,
   );
   await settle();
   assert.equal(pi.statusCalls.at(-1)?.text, " durable-task: 1 running (step 1)");
@@ -329,17 +370,21 @@ test("the poll timer is cancelled at shutdown", async () => {
     },
   };
   await start(deps, pi);
-  pi.handlers.session_shutdown?.({} as never, createCtx() as never);
+  pi.handlers.session_shutdown?.({} as never, createCtx(pi) as never);
   assert.equal(cancelled, 1);
 });
 
 test("the footer is untouched without UI", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [RESEARCH_DB]: [row(JOB, "running", "topic", 2)] });
-  await start(deps, pi, createCtx({ hasUI: false }));
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "running", "topic", 2)] });
+  await start(deps, pi, createCtx(pi, { hasUI: false }));
   await pi.handlers.tool_result?.(
-    { toolName: "research_submit", isError: false, content: [{ type: "text", text: JOB }] } as never,
-    createCtx({ hasUI: false }) as never,
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
+    createCtx(pi, { hasUI: false }) as never,
   );
   await settle();
   assert.deepEqual(pi.statusCalls, []);
@@ -348,26 +393,106 @@ test("the footer is untouched without UI", async () => {
 test("both agents report their own counts in one footer row set", async () => {
   const pi = createFakePi();
   const deps = rowDeps({
-    [RESEARCH_DB]: [row(JOB, "running", "topic", 2)],
-    [TASK_DB]: [row("87654321-4321-4321-4321-4321567890ab", "running", "brief", 7)],
+    [RESEARCH_KIND]: [row(JOB, "running", "topic", 2)],
+    [TASK_KIND]: [row(OTHER_JOB, "running", "brief", 7)],
   });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
-    { toolName: "research_submit", isError: false, content: [{ type: "text", text: JOB }] } as never,
-    createCtx() as never,
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
+    createCtx(pi) as never,
   );
   await settle();
   await pi.handlers.tool_result?.(
     {
       toolName: "task_submit",
       isError: false,
-      content: [{ type: "text", text: "87654321-4321-4321-4321-4321567890ab" }],
+      content: [{ type: "text", text: OTHER_JOB }],
     } as never,
-    createCtx() as never,
+    createCtx(pi) as never,
   );
   await settle();
+  // Each part carries its own leading space and the parts join with two, so
+  // neighbouring agents are separated by three spaces in the footer line.
   assert.equal(
     pi.statusCalls.at(-1)?.text,
-    " durable-task: 1 running (step 7)  research: 1 running (step 2)",
+    " durable-task: 1 running (step 7)   research: 1 running (step 2)",
   );
+});
+
+test("the poll timer refreshes the footer on its own", async () => {
+  const pi = createFakePi();
+  let fire: (() => void) | undefined;
+  const deps = rowDeps(
+    { [RESEARCH_KIND]: [row(JOB, "running", "topic", 5)] },
+    {
+      intervalFires: (fn) => {
+        fire = fn;
+      },
+    },
+  );
+  await start(deps, pi);
+  await pi.handlers.tool_result?.(
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
+    createCtx(pi) as never,
+  );
+  await settle();
+  assert.equal(pi.statusCalls.at(-1)?.text, " research: 1 running (step 5)");
+
+  // The timer's own poll must refresh the footer again, not just the first one.
+  assert.ok(fire !== undefined, "expected the extension to arm its poll timer");
+  const before = pi.statusCalls.length;
+  fire();
+  await settle();
+
+  assert.ok(pi.statusCalls.length > before, "expected the timer to drive a footer refresh");
+  assert.equal(pi.statusCalls.at(-1)?.text, " research: 1 running (step 5)");
+});
+
+test("a footer that throws never reaches the session", async () => {
+  const pi = createFakePi();
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "running", "topic", 1)] });
+  const ctx = {
+    hasUI: true,
+    isIdle: () => true,
+    ui: {
+      setStatus: () => {
+        throw new Error("ui gone");
+      },
+      theme: identityTheme,
+    },
+  };
+
+  durableWatchExtension(deps)(pi as unknown as Pi);
+  await pi.handlers.session_start?.({} as never, ctx as never);
+  await settle();
+
+  assert.deepEqual(pi.sent, []);
+  assert.deepEqual(pi.statusCalls, []);
+});
+
+test("a job with no brief wakes the session without an empty quote", async () => {
+  const pi = createFakePi();
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "", 1)] });
+  await start(deps, pi);
+  await pi.handlers.tool_result?.(
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
+    createCtx(pi) as never,
+  );
+  await settle();
+
+  const text = pi.sent[0]?.content ?? "";
+  assert.ok(text.includes(JOB));
+  assert.ok(!text.includes("''"));
 });
