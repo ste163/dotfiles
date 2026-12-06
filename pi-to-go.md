@@ -21,10 +21,10 @@ tool arguments, historical tool durations.
 ## 2. Architecture
 
 ```text
-client --HTTP+SSE--> hub (one Node process, port 4599, LAN bind, stable URL)
+client --HTTP+SSE--> api-hub (one Node process, port 4599, LAN bind, stable URL)
                       ^ unix socket + JSONL, one connection per harness
                       |
-   pi harness A ------+   bridge = extension inside pi: probes the hub, spawns
+   pi harness A ------+   bridge = extension inside pi: probes the api-hub, spawns
    pi harness B ------+   it if absent, streams events, executes commands
    pi harness C ------+
 ```
@@ -34,7 +34,7 @@ Three rules define the system.
 1. One pi process is one live session. The harness is the unit of addressing and
    the harness is the session. This API cannot create, list, switch, fork, or
    resume sessions.
-2. The hub is a separate process, never part of a pi process. The stable URL must
+2. The api-hub is a separate process, never part of a pi process. The stable URL must
    be owned by a process that outlives any single harness.
 3. The bridge is an extension inside pi using only pi's public API. It never
    patches pi, never writes session files, never contacts a provider.
@@ -42,29 +42,29 @@ Three rules define the system.
 The owner runs one harness on screen at a time. The client holds one SSE stream
 per tab and closes it before switching harness.
 
-### Hub lifecycle
+### API-hub lifecycle
 
 ```text
-open first pi   probe the unix socket, nothing answers, spawn a detached hub,
-                hub binds 4599, bridge connects; connecting cancels any grace
-open more pi    probe succeeds, connect; no second hub ever exists
-close one pi    that bridge disconnects; hub stays while others are connected
-close all pi    bridge count reaches zero, hub exits after a 30s grace window
-hub dies        first bridge to notice respawns it on its next retry tick
-pi killed -9    bridge socket dies; hub exits after the same grace window
-session_shutdown closes that bridge connection; the extension never kills the hub
+open first pi   probe the unix socket, nothing answers, spawn a detached api-hub,
+                api-hub binds 4599, bridge connects; connecting cancels any grace
+open more pi    probe succeeds, connect; no second api-hub ever exists
+close one pi    that bridge disconnects; api-hub stays while others are connected
+close all pi    bridge count reaches zero, api-hub exits after a 30s grace window
+api-hub dies        first bridge to notice respawns it on its next retry tick
+pi killed -9    bridge socket dies; api-hub exits after the same grace window
+session_shutdown closes that bridge connection; the extension never kills the api-hub
 ```
 
 Lifecycle is "last bridge standing" plus grace, so restarting one harness in a row
-does not tear the hub down and rebind the port.
+does not tear the api-hub down and rebind the port.
 
-Single instance is enforced by the bind itself: a second hub racing to start fails
+Single instance is enforced by the bind itself: a second api-hub racing to start fails
 with `EADDRINUSE` and exits loudly, and the losing bridge simply connects to the
 winner. A socket probe decides whether to spawn at all.
 
 ### Spawning and failure reporting
 
-The hub is spawned detached with `stdio: "ignore"`, so it outlives a pi exit. It
+The api-hub is spawned detached with `stdio: "ignore"`, so it outlives a pi exit. It
 writes its own log to `logPath`. The bridge holds the child handle for
 `spawnWaitMs`, listening for `exit`, and then calls `unref()`.
 
@@ -76,26 +76,26 @@ pi-to-go ready at http://<advertiseHost>:<port>
 
 On failure, in this order:
 
-1. Re-probe the socket. If a hub is now up — a sibling bridge won the bind race —
-   connect silently and show no error. This is the common case when the hub dies
+1. Re-probe the socket. If a api-hub is now up — a sibling bridge won the bind race —
+   connect silently and show no error. This is the common case when the api-hub dies
    with several harnesses open.
 2. Otherwise read the tail of `logPath` for the reason and notify:
-   `pi-to-go: hub failed — <reason>`.
+   `pi-to-go: api-hub failed — <reason>`.
 3. Back off before the next attempt: `backoffStartMs`, doubling to
-   `backoffMaxMs`, reset on a successful connect. Without this, a hub that
+   `backoffMaxMs`, reset on a successful connect. Without this, a api-hub that
    crash-loops for a bad config is respawned by every bridged pi every
    `retryMs`, forever.
 
 A taken port therefore shows up in the TUI at startup instead of producing a pi
-that looks perfectly healthy with no bridge, and a routine hub restart shows
+that looks perfectly healthy with no bridge, and a routine api-hub restart shows
 nothing at all.
 
 ### Addressing
 
-The hub binds an address, not a name. `listen(port, "host.local")` resolves at
+The api-hub binds an address, not a name. `listen(port, "host.local")` resolves at
 bind time and on macOS that is unpredictable, so the bind address is the first
 non-internal IPv4 from `os.networkInterfaces()`, with `bindHost` as an override.
-With no such address the hub exits with the reason `no lan address`.
+With no such address the api-hub exits with the reason `no lan address`.
 
 The advertised name is `os.hostname() + ".local"`, which mDNS resolves to whatever
 the current address is. The bookmark survives a DHCP lease change even though the
@@ -104,7 +104,7 @@ bind address does not.
 ### Harness identity
 
 A harness id is six hex characters generated by the bridge at startup and stable for
-the life of the pi process, so a hub restart does not change it. It is opaque to the
+the life of the pi process, so a api-hub restart does not change it. It is opaque to the
 client, shown in the footer, and used to address everything under
 `/api/harness/<id>/`. Two harnesses in one directory are simply two different ids.
 
@@ -116,7 +116,7 @@ Base URL: `http://<advertiseHost>:4599`
 | --- | --- | --- |
 | GET | `/` | `web/index.html` |
 | GET | `/web/*` | files under `web/` |
-| GET | `/api/health` | hub liveness, uptime, bridge count, client count, drops |
+| GET | `/api/health` | api-hub liveness, uptime, bridge count, client count, drops |
 | GET | `/api/harnesses` | all connected harnesses |
 | GET | `/api/harness/<id>/history` | last `historyTurns` settled turns |
 | GET | `/api/harness/<id>/stream` | SSE frames |
@@ -170,7 +170,7 @@ message per line, every message carrying `type`. Requests carry `reqId` and the
 reply echoes it.
 
 ```text
-bridge -> hub
+bridge -> api-hub
   register   { id, cwd, protocol, harness, reqId }
   state      { harness }
   turn_start { at }
@@ -179,7 +179,7 @@ bridge -> hub
   turn_end   { at, id }
   reply      { reqId, ok, data } | { reqId, ok: false, error }
 
-hub -> bridge
+api-hub -> bridge
   welcome    { protocol }
   history    { reqId }
   chat       { reqId, type, message }
@@ -187,12 +187,12 @@ hub -> bridge
   clients    { count }
 ```
 
-Registration is refused when `protocol` does not match, and the hub logs it. A
+Registration is refused when `protocol` does not match, and the api-hub logs it. A
 bridge is not published to `/api/harnesses` until `register` has been processed,
 and `register` carries the first harness object so a row is never empty.
 
-`keepalive` is hub-generated only. The bridge never sends one; it reaches the
-client from the hub's single ticker, never from the bridge.
+`keepalive` is api-hub-generated only. The bridge never sends one; it reaches the
+client from the api-hub's single ticker, never from the bridge.
 
 ### Request handling
 
@@ -344,7 +344,7 @@ A successful reply means the message was accepted, not that the agent finished. 
 turn's completion signal is `agent_settled`, surfaced as the harness becoming
 `idle` in a `state` frame.
 
-## 5. Hub design
+## 5. API-hub design
 
 Node built-ins only: `node:http`, `node:net`, `node:fs`, `node:path`, `node:os`.
 
@@ -367,16 +367,16 @@ Responsibilities:
 - handshake: the bridge announces the protocol tag; mismatch fails closed and logs
 - push `{ type: "clients", count }` to a bridge on registration and whenever the
   number of streams subscribed to that harness changes
-- logs to `~/.pi-to-go/logs/hub.log`
+- logs to `~/.pi-to-go/logs/api-hub.log`
 
-The hub imports no pi module. It is a router plus a file server.
+The api-hub imports no pi module. It is a router plus a file server.
 
 A bridge is not published to `/api/harnesses` until its registration frame, which
 carries the initial harness object, has been processed. A row never appears empty.
 
-The bridge to hub socket is lossless: a unix socket write never blocks the event
-loop, so a wedged hub cannot stall an agent run and no bridge-side buffer is needed.
-The hub to client SSE path is the only drop point. Drops are counted and exposed in
+The bridge to api-hub socket is lossless: a unix socket write never blocks the event
+loop, so a wedged api-hub cannot stall an agent run and no bridge-side buffer is needed.
+The api-hub to client SSE path is the only drop point. Drops are counted and exposed in
 `/api/health`; the affected client eventually shows stale or partial content until
 it refreshes.
 
@@ -387,8 +387,8 @@ Mode gate: active when `ctx.mode` is `"tui"` or `"rpc"`; inactive for `"json"` a
 
 Responsibilities:
 
-- probe, spawn, or reuse the hub, and report the outcome at startup
-- connect, register with the initial harness object, and re-register after hub
+- probe, spawn, or reuse the api-hub, and report the outcome at startup
+- connect, register with the initial harness object, and re-register after api-hub
   restart
 - build the harness object from `ctx.model`, `ctx.thinkingLevel`, `ctx.isIdle()`,
   `ctx.hasPendingMessages()`, and the dialog state
@@ -398,9 +398,9 @@ Responsibilities:
 - re-announce on `session_start`
 - render the footer status from the live connection state
 - `session_shutdown`: clear the footer status, close the bridge connection, never
-  kill the hub
+  kill the api-hub
 - `pi.registerCommand("pi-to-go", ...)`: advertised URL, bound address, bridge
-  status, hub failure reason, clients, drops, harness list
+  status, api-hub failure reason, clients, drops, harness list
 
 Handled events: exactly those in the mapping table.
 
@@ -454,11 +454,11 @@ The states, written out:
 ready, nobody watching   pi-to-go | id: a3f91c | url: mac.local:4599
 one stream open          pi-to-go | id: a3f91c | url: mac.local:4599 | 1 client connected
 several streams          pi-to-go | id: a3f91c | url: mac.local:4599 | 3 clients connected
-spawn failed             pi-to-go | hub failed
+spawn failed             pi-to-go | api-hub failed
 json or print mode       nothing, the slot is never written
 ```
 
-`hub failed` renders the message in `error` and drops the id and url segments; the
+`api-hub failed` renders the message in `error` and drops the id and url segments; the
 reason lives in `/pi-to-go`.
 
 The client segment is omitted entirely at zero clients; the footer never says
@@ -467,9 +467,9 @@ The client segment is omitted entirely at zero clients; the footer never says
 The harness id is in the footer because several harnesses can be open at once and
 the id is how a client is told apart in `/api/harnesses` and in `web/index.html`.
 It is generated by the bridge, six hex characters, and stays the same for the life
-of the pi process, so a hub restart does not reshuffle it.
+of the pi process, so a api-hub restart does not reshuffle it.
 
-The count is per harness, pushed by the hub, never a hub-wide total. It is cleared
+The count is per harness, pushed by the api-hub, never a api-hub-wide total. It is cleared
 on `session_shutdown` and rewritten on re-registration after a `/reload`, so a
 stale footer never survives.
 
@@ -477,7 +477,7 @@ stale footer never survives.
 
 - Bind one LAN interface address. Never `0.0.0.0`.
 - No token, no peer allowlist, no Host or Origin check, no CORS.
-- CORS stays off because the client is served same-origin by the hub. There is no
+- CORS stays off because the client is served same-origin by the api-hub. There is no
   cross-origin path to support. Do not add `Access-Control-Allow-Origin`: with no
   authentication it would let any page in any browser on the LAN steer the harness.
 - Bridge socket is a unix socket, `0600` in a `0700` directory, same-uid trust, not
@@ -488,12 +488,12 @@ stale footer never survives.
   that pi is blocked on a terminal dialog; it cannot answer it.
 
 Trust boundary: the Wi-Fi plus pi's process lifetime. Anyone who joins the Wi-Fi is
-inside; traffic is unencrypted; there is no revocation beyond killing pi; the hub is
+inside; traffic is unencrypted; there is no revocation beyond killing pi; the api-hub is
 a single point of failure for remote access; a dropped SSE frame is invisible until
 refresh.
 
 Authorization state stays simple by construction: one harness per client at a time,
-one session per harness, one hub, so any future token is one shared secret over one
+one session per harness, one api-hub, so any future token is one shared secret over one
 authorization domain with a single check at stream open, and no CSRF surface because
 credentials would never be cookies. Exposure is unchanged by this: one harness at a
 time does not shrink who can reach the port.
@@ -506,9 +506,9 @@ event rename cannot break a client.
 Two modules hold the boundary:
 
 - `wire.ts` — the protocol. Frame types, request and response types, error codes,
-  the protocol tag. Imported by both the bridge and the hub. Contains no pi import
+  the protocol tag. Imported by both the bridge and the api-hub. Contains no pi import
   of any kind.
-- `pi.ts` — pi's public types. Imported by the bridge only. The hub never sees it.
+- `pi.ts` — pi's public types. Imported by the bridge only. The api-hub never sees it.
 
 Rules:
 
@@ -526,9 +526,9 @@ Rules:
    Nothing pi-shaped crosses the wire.
 6. `peerDependencies: { "@earendil-works/pi-coding-agent": "^1.8.0" }`, nothing
    pi-related in `dependencies`. pi's own runtime copy is the runtime copy.
-7. No `enum` in `wire.ts`, `config.ts`, or anything the hub loads. Node's type
+7. No `enum` in `wire.ts`, `config.ts`, or anything the api-hub loads. Node's type
    stripping cannot transform enums; use string literal unions.
-8. The hub runs under plain Node with type stripping, so every relative import
+8. The api-hub runs under plain Node with type stripping, so every relative import
    carries an explicit `.ts` extension. jiti tolerates extensionless imports; Node
    does not, and the failure is a runtime module-not-found rather than a type error.
 
@@ -542,52 +542,52 @@ pi-extension-development/extensions/pi-to-go/
   index.ts             extension entry: one-line body calling start(deps)
   wire.ts              frames, request and response types, error codes, protocol
   pi.ts                pi public types, bridge only
-  config.ts            defaults, hub argv, address resolution, mode gate
-  deps.ts              injectable deps, hub path resolver, spawn, probe, clock, log
+  config.ts            defaults, api-hub argv, address resolution, mode gate
+  deps.ts              injectable deps, api-hub path resolver, spawn, probe, clock, log
   events.ts            pi event to frame translation, delta coalescing
   state.ts             harness object builder
   view.ts              settled turn[] builder
   bridge.ts            unix socket JSONL client, connect, retry, register
   spawn.ts             probe, detached spawn, failure report, backoff, respawn
-  hub/index.ts         hub entry: one-line body calling start(deps)
-  hub/registry.ts      bridge registry, harness fan-out, prune
-  hub/router.ts        address routing, correlation, SSE queues, grace exit
-  hub/static.ts        static handler, MIME, path guard
+  api-hub/index.ts     api-hub entry: one-line body calling start(deps)
+  api-hub/registry.ts  bridge registry, harness fan-out, prune
+  api-hub/router.ts    address routing, correlation, SSE queues, grace exit
+  api-hub/static.ts    static handler, MIME, path guard
   index.spec.ts        mode gate, delivery paths, blocked, shutdown
   wire.spec.ts         frame and body shapes
   events.spec.ts       translation, coalescing, flush ordering
   view.spec.ts         turn grouping, truncation, cap
   spawn.spec.ts        probe, spawn-once, reuse, backoff, failure reason
-  hub/hub.spec.ts      registry, routing, SSE drop policy, grace, bind refusal,
-                       static MIME and traversal guard
+  api-hub/api-hub.spec.ts  registry, routing, SSE drop policy, grace, bind
+                       refusal, static MIME and traversal guard
   test-fixtures/ask-dialog.ts    fixture opening ctx.ui.select for blocked tests
   web/index.html       one static page: harness JSON, history, input, send, abort
-  e2e/run.mjs          real hub plus real pi processes, scripted assertions
+  e2e/run.mjs          real api-hub plus real pi processes, scripted assertions
   README.md            wire contract, curl examples, limits, e2e notes
 ```
 
 Both entry files are a one-line body calling an exported `start(deps)`. No logic
 lives in them, so nothing important is unreachable from a spec.
 
-pi's extension discovery goes one level deep, so `hub/index.ts` is not auto-loaded.
-`tsconfig.json`'s `include: ["extensions/**/*.ts"]` covers nested files, and the
-test glob picks up colocated specs.
+pi's extension discovery goes one level deep, so `api-hub/index.ts` is not
+auto-loaded. `tsconfig.json`'s `include: ["extensions/**/*.ts"]` covers nested
+files, and the test glob picks up colocated specs.
 
-The hub entry path is resolved by one function in `deps.ts` that tries
+The api-hub entry path is resolved by one function in `deps.ts` that tries
 `import.meta.url`, then `__dirname`, then an argv-derived path, because the
 extension is loaded through a symlink and may be wrapped differently by jiti.
 
-Shared-code rule: the bridge and the hub may both import `wire.ts` and `config.ts`.
-Only the bridge may import `pi.ts`. The bridge never imports `hub/*`; the hub never
-imports `index.ts`, `bridge.ts`, `state.ts`, `view.ts`, `events.ts`, `spawn.ts`,
-`pi.ts`.
+Shared-code rule: the bridge and the api-hub may both import `wire.ts` and
+`config.ts`. Only the bridge may import `pi.ts`. The bridge never imports
+`api-hub/*`; the api-hub never imports `index.ts`, `bridge.ts`, `state.ts`,
+`view.ts`, `events.ts`, `spawn.ts`, `pi.ts`.
 
 ## 10. Config
 
 ```text
 bindHost         first non-internal IPv4 from os.networkInterfaces(), override available
 advertiseHost    os.hostname() + ".local"
-port             4599; hub refuses to start when taken
+port             4599; api-hub refuses to start when taken
 batchMs          200    (0 = verbatim deltas)
 keepaliveMs      15000
 spawnWaitMs      3000
@@ -598,17 +598,17 @@ graceMs          30000
 sseQueueFrames   1000
 historyTurns     40
 viewTailChars    800
-socketPath       ~/.pi-to-go/hub.sock
-logPath          ~/.pi-to-go/logs/hub.log
+socketPath       ~/.pi-to-go/api-hub.sock
+logPath          ~/.pi-to-go/logs/api-hub.log
 protocol         "1"
 ```
 
-Hub argv is built in `config.ts`, including the type-stripping flag only where the
+API-hub argv is built in `config.ts`, including the type-stripping flag only where the
 running Node needs it, and the Node major is asserted before spawn.
 
 Everything is injectable through `deps.ts` and per-instance config, so e2e points
 port, socket, log, bind address, and advertise name at repo-local scratch and never
-touches a live hub.
+touches a live api-hub.
 
 ## 11. Testing
 
@@ -619,7 +619,7 @@ format stay gated as normal.
 Specs cover the pure modules and the failure paths that are painful to reach from
 e2e:
 
-- config resolution, mode gate, hub argv, address resolution, advertise name
+- config resolution, mode gate, api-hub argv, address resolution, advertise name
 - frame and body shapes
 - request handling: rejected `type`, non-string `message`
 - delivery: `auto` idle, `auto` streaming, explicit `steer` and `follow_up`, abort
@@ -630,7 +630,7 @@ e2e:
 - delta coalescing at `batchMs`, verbatim at `0`, flush before control frames
 - spawn: probe-first, spawn-once, reuse, failure reason from the log tail, backoff
   progression and reset, no kill on `session_shutdown`
-- hub: registry publish-after-registration, routing correlation, protocol mismatch
+- api-hub: registry publish-after-registration, routing correlation, protocol mismatch
   refusal, SSE drop policy, `clients` push on subscribe and unsubscribe, keepalive
   ticker, stream closed when its bridge dies, grace exit and its cancellation, bind
   refusal, static MIME and traversal guard
@@ -641,7 +641,7 @@ e2e:
 the live steambox provider at `http://steamdeck.local:8080/v1` and **fails loudly**
 when the provider is unreachable. No gating, no skipping. This is the real gate.
 
-- hub on a scratch port, socket, log, bind address, advertise name
+- api-hub on a scratch port, socket, log, bind address, advertise name
 - the driver ignores `extension_ui_request` lines, which carry the ready toast
 - two real `pi --mode rpc` instances with the bridge and an isolated session dir
 - discovery lists both with live state
@@ -654,7 +654,7 @@ when the provider is unreachable. No gating, no skipping. This is the real gate.
 - kill one harness, assert discovery drops it and the other keeps streaming
 - kill one harness, assert discovery drops it and that harness's open stream closes
 - open a stream, assert the bridge receives `clients` 1, close it, assert `clients` 0
-- kill the hub, assert a bridge respawns it and re-registers, and that no error
+- kill the api-hub, assert a bridge respawns it and re-registers, and that no error
   toast is reported by the losing bridge
 - stop all bridges, assert grace exit
 - occupy the port, assert the failure reason is reported from the log
@@ -671,14 +671,14 @@ useful ranking is order and failure mode.
 
 | # | Deliverable | Proves | What blows up |
 | --- | --- | --- | --- |
-| M0 | `wire.ts`, `pi.ts`, `config.ts`, `deps.ts` + specs | protocol, pi boundary, address resolution, hub path | pi type names differ from this document |
-| M1 | `hub/index.ts`, `registry.ts`, `router.ts`, `static.ts` + specs | stable URL, routing, grace, bind refusal, static, SSE queues | lifecycle races, grace cancellation, per-client queue accounting |
+| M0 | `wire.ts`, `pi.ts`, `config.ts`, `deps.ts` + specs | protocol, pi boundary, address resolution, api-hub path | pi type names differ from this document |
+| M1 | `api-hub/index.ts`, `registry.ts`, `router.ts`, `static.ts` + specs | stable URL, routing, grace, bind refusal, static, SSE queues | lifecycle races, grace cancellation, per-client queue accounting |
 | M2 | `bridge.ts`, `spawn.ts`, `state.ts`, `view.ts`, `events.ts` + specs | spawn-or-reuse, failure reporting, backoff, live state, translation | jiti wrapping, Node flags, delta flush ordering |
 | M3 | `index.ts` wiring + specs | mode gate, fan-out, commands, shutdown hygiene | event ordering around `agent_settled` |
-| M4 | `web/index.html`, `e2e/run.mjs`, `test-fixtures/` | real hub, real pi, real model, two harnesses, abort, blocked, one page | RPC-mode timing, steambox availability |
+| M4 | `web/index.html`, `e2e/run.mjs`, `test-fixtures/` | real api-hub, real pi, real model, two harnesses, abort, blocked, one page | RPC-mode timing, steambox availability |
 | M5 | three harnesses, remote client, bookmark | the PoC verdict | nothing new; acceptance run |
 
-M2 starts by resolving the hub path under jiti, because nothing else in M2 runs if
+M2 starts by resolving the api-hub path under jiti, because nothing else in M2 runs if
 that fails.
 
 ## 13. Known limits
@@ -693,7 +693,7 @@ that fails.
 4. Historical turns report no tool durations; only live tools do.
 5. Single-interface bind: a device on another subnet sees nothing. The bind address
    follows DHCP; only the advertised `.local` name is stable.
-6. No durability. pi quit, hub gone within grace, port closed.
+6. No durability. pi quit, api-hub gone within grace, port closed.
 7. One session per harness. This API cannot create, list, switch, fork, or resume
    sessions.
 8. No fan-out coordination. Steering is additive text into one conversation and the
@@ -706,7 +706,7 @@ that fails.
     bites: merge history and stream by `turn.id`, with the client opening the stream
     before reading history so duplicates heal and gaps cannot occur.
 11. Unencrypted LAN HTTP with no authentication. PoC only.
-12. A hub restart kills every open stream. `EventSource` treats a 404 as permanent
+12. A api-hub restart kills every open stream. `EventSource` treats a 404 as permanent
     and stops retrying, so the page must be refreshed. That is the same refresh-only
     recovery story as everywhere else, not a separate bug.
 
@@ -733,18 +733,18 @@ wish list.
   `peerDependencies` entry, and lowered coverage thresholds in the `test` script for
   the duration of the PoC.
 - `pi-extension-development/.gitignore` gains the repo-local e2e scratch path.
-- `~/.pi-to-go/` is runtime state created lazily by the hub: `0700` directory,
+- `~/.pi-to-go/` is runtime state created lazily by the api-hub: `0700` directory,
   `0600` socket and log. Not tracked, not symlinked.
 
 ## 16. Open verification items
 
-1. Does the hub path resolver find a real path under jiti? Answered first thing in
+1. Does the api-hub path resolver find a real path under jiti? Answered first thing in
    M2.
 2. Do `ui_prompt_start` and `ui_prompt_end` fire for `pi-permission-system` prompts
    in TUI mode, not only for fixture dialogs in RPC mode?
 3. Does `POST /api/harness/<id>/chat` behave sanely while the harness is `blocked`
    on a terminal dialog, or does it queue behind it, or reject?
-4. Does the detached hub survive `kill -9` of pi on macOS without leaving an orphan
+4. Does the detached api-hub survive `kill -9` of pi on macOS without leaving an orphan
    that outlives the grace window?
 5. Does `TurnEndEvent.messageEntryId` equal the assistant session entry's `id`? The
    documented merge fix for known limit 10 depends on the two matching.
@@ -757,16 +757,17 @@ one has to hold it in their head.
 ### Topology
 
 ```text
-  +---------------+          HTTP + SSE            +==================+
-  | client        |  --------------------------->  | HUB PROCESS      |
-  | browser       |                                | detached from pi |
-  | loads         |  <---------------------------  | port 4599        |
-  | web/index.html|      JSON / event-stream      | node hub/index.ts|
-  +---------------+                                +==================+
+  +---------------+          HTTP + SSE            +====================+
+  | client        |  --------------------------->  | API-HUB PROCESS    |
+  | browser       |                                | detached from pi   |
+  | loads         |  <---------------------------  | port 4599          |
+  | web/index.html|      JSON / event-stream      | node api-hub/      |
+  |               |                                |      index.ts      |
+  +---------------+                                +====================+
                                                           |
                                             unix socket, JSONL lines
                                             mode 0600, owner-only
-                                            ~/.pi-to-go/hub.sock
+                                            ~/.pi-to-go/api-hub.sock
                                                           |
                         +-------------------------+-------+---------+
                         |                         |                 |
@@ -779,8 +780,8 @@ one has to hold it in their head.
                  +=============+           +=============+   +=============+
 ```
 
-The hub owns the URL. Any one pi exiting does not move it. Quitting pi is the kill
-switch: last bridge gone, hub exits.
+The api-hub owns the URL. Any one pi exiting does not move it. Quitting pi is the kill
+switch: last bridge gone, api-hub exits.
 
 ### Inside a pi process
 
@@ -804,7 +805,7 @@ switch: last bridge gone, hub exits.
   |   |   pi evt -> frame    |        | hasPendingMessages()       |   |
   |   | state.ts   harness   |        | model, thinkingLevel       |   |
   |   | view.ts    turns     |        | sessionManager.getBranch() |   |
-  |   | spawn.ts   hub       |        |                            |   |
+  |   | spawn.ts   api-hub       |        |                            |   |
   |   | bridge.ts  socket    |<-------+ sendUserMessage(text, opts)|   |
   |   |                      |        | abort()                    |   |
   |   +----------+-----------+        +----------------------------+   |
@@ -813,28 +814,28 @@ switch: last bridge gone, hub exits.
                  |
                  | JSONL frames, both directions
                  v
-        ~/.pi-to-go/hub.sock
+        ~/.pi-to-go/api-hub.sock
 ```
 
 ### Request paths
 
 ```text
-  client -> hub -> bridge
+  client -> api-hub -> bridge
 
-  GET  /                              hub/static.ts   200 html, no-store
-  GET  /web/<file>                    hub/static.ts   200 / 404 traversal guard
-  GET  /api/health                    hub itself      counts, drops, uptime
-  GET  /api/harnesses                 registry        live rows
-  GET  /api/harness/<id>/history      -> bridge       settled turns, last 40
-  GET  /api/harness/<id>/stream       -> bridge       subscribe, then live frames
-  POST /api/harness/<id>/chat         -> bridge       ctx.sendUserMessage
-  POST /api/harness/<id>/abort        -> bridge       ctx.abort
+  GET  /                          static.ts     200 html, no-store
+  GET  /web/<file>                static.ts     200 / 404 traversal guard
+  GET  /api/health                api-hub       counts, drops, uptime
+  GET  /api/harnesses             registry      live rows
+  GET  /api/harness/<id>/history  -> bridge     settled turns, last 40
+  GET  /api/harness/<id>/stream   -> bridge     subscribe, then live frames
+  POST /api/harness/<id>/chat     -> bridge     ctx.sendUserMessage
+  POST /api/harness/<id>/abort    -> bridge     ctx.abort
 ```
 
 ### Stream path
 
 ```text
-  bridge                    hub                    client
+    bridge                   api-hub                 client
     |                        |                       |
     |-- register ----------> |                       |
     |   {id, cwd, harness}   |                       |
@@ -855,7 +856,8 @@ switch: last bridge gone, hub exits.
     |-- turn_end -----------> |--- event: turn_end -->|
     |                        |                       |
     |   nothing happening    |                       |
-    |-- keepalive 15s ------> |--- event: keepalive->|
+    |                        |--- event: keepalive->|   api-hub ticker,
+    |                        |                       |   bridge silent
     |                        |                       |
     |   client stops reading |                       |
     |                        |  X  drop oldest,      |
@@ -863,14 +865,18 @@ switch: last bridge gone, hub exits.
     |                        |                       |
     |                        |<-- stream closed -----|
     |<-- clients 0 --------- |                       |
+    |                        |                       |
+    |   bridge exits         |                       |
+    |   (socket closes)      |--- stream closed ---->|
+    |                        |     to the client     |
 ```
 
 ### Lifecycle
 
 ```text
-  t0  pi A opens.  probe hub.sock -> refused
-                   spawn detached hub, hold handle <= 3000ms
-  t1               hub binds 4599 + hub.sock
+  t0  pi A opens.  probe api-hub.sock -> refused
+                   spawn detached api-hub, hold handle <= 3000ms
+  t1               api-hub binds 4599 + api-hub.sock
                    A connects, registers
                    footer: pi-to-go | id: a3f91c | url: mac.local:4599
                    toast: pi-to-go ready at http://mac.local:4599
@@ -879,18 +885,18 @@ switch: last bridge gone, hub exits.
                    -> /api/harnesses -> two rows
                    -> GET /stream on A
                    A's footer: pi-to-go | id: a3f91c | url: mac.local:4599 | 1 client connected
-  t4  pi A closes  A's socket closes. hub stays, B connected.
+  t4  pi A closes  A's socket closes. api-hub stays, B connected.
                    A's footer slot cleared before the socket dies
   t5  pi B closes  0 bridges -> grace timer 30000ms
   t6  pi C opens   within grace -> connect -> grace cancelled
-  t7  hub killed   A and C both hit retry tick
+  t7  api-hub killed   A and C both hit retry tick
                    both probe -> refused -> both spawn
                    one binds, one gets EADDRINUSE, exits
                    loser re-probes, finds the winner, connects
                    silence. no error toast.
-  t8  all pi close grace expires -> hub exits -> 4599 closed
+  t8  all pi close grace expires -> api-hub exits -> 4599 closed
 
-  hub fails to start (port taken, no LAN address):
+  api-hub fails to start (port taken, no LAN address):
     re-probe first. still nothing -> read log tail -> toast with reason
     -> back off 5s, 10, 20, 40, 60 -> reset on connect
 ```
@@ -898,16 +904,16 @@ switch: last bridge gone, hub exits.
 ### Code ownership
 
 ```text
-  SHARED BY HUB AND BRIDGE     BRIDGE ONLY        HUB ONLY
-  ------------------------     -----------        ------------------
-  wire.ts    protocol          pi.ts   pi types   hub/index.ts   start()
-  config.ts  defaults/paths    index.ts start()   hub/registry.ts table
-  deps.ts    injectables       bridge.ts socket   hub/router.ts  routes,
-             spawn, probe,     spawn.ts  probe,                  SSE queue,
-             clock, log,                  spawn,                grace
-             hub path resolver            backoff    hub/static.ts  files
+  SHARED BY API-HUB + BRIDGE   BRIDGE ONLY        API-HUB ONLY
+  --------------------------   -----------        ---------------------
+  wire.ts    protocol          pi.ts   pi types   api-hub/index.ts    start()
+  config.ts  defaults/paths    index.ts start()   api-hub/registry.ts table
+  deps.ts    injectables       bridge.ts socket   api-hub/router.ts   routes,
+             spawn, probe,     spawn.ts  probe,                       SSE queue,
+             clock, log,                  spawn,                     grace
+             api-hub path resolver        backoff    api-hub/static.ts   files
                                state.ts  harness
-                               view.ts   turns     web/index.html  page
+                               view.ts   turns     web/index.html      page
                                events.ts translate
 ```
 
