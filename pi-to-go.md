@@ -116,7 +116,7 @@ Base URL: `http://<advertiseHost>:4599`
 | --- | --- | --- |
 | GET | `/` | `web/index.html` |
 | GET | `/web/*` | files under `web/` |
-| GET | `/api/health` | api-hub liveness, uptime, bridge count, client count, drops |
+| GET | `/api/health` | liveness, uptime, bind address, advertised name, bridge count, client count, drops |
 | GET | `/api/harnesses` | all connected harnesses |
 | GET | `/api/harness/<id>/history` | last `historyTurns` settled turns |
 | GET | `/api/harness/<id>/stream` | SSE frames |
@@ -143,7 +143,8 @@ turn = {
   id,                               // assistant session entry id, unique per row
   at,
   userText,                         // empty on continuation rows
-  assistantText,                    // tail, viewTailChars
+  assistantText,                    // tail to viewTailChars, ends with an
+                                    // ellipsis when it was cut
   tools: [ { name, state: "running"|"ok"|"error" } ]
 }
 
@@ -156,7 +157,8 @@ POST /api/harness/<id>/chat
 POST /api/harness/<id>/abort
   ok:   { ok: true }
 failure: { ok: false, code, error }
-  codes: not_found | invalid_command
+  codes: not_found | invalid_command | timeout
+  status: 404        | 400             | 504
 ```
 
 `model`, `thinking`, and `blocked` follow what TypeScript says: `ctx.model` is
@@ -200,6 +202,16 @@ There is no runtime schema layer. Bodies are typed as TypeScript types and parse
 with `JSON.parse`. The handler checks what it must to avoid throwing into pi:
 `message` must be a string and `type` must be one of the four accepted values.
 Anything else is `invalid_command` with a 400. Nothing more.
+
+Requests that forward to a bridge are bounded by `requestTimeoutMs`. No reply in
+that window means the bridge's event loop is blocked, which means pi is wedged, and
+the client gets a 504 with code `timeout` instead of a spinner that never stops.
+
+This bounds the bridge only, never the model. `chat` answers on acceptance, with
+`sendUserMessage` having returned an enqueue; the turn then runs for as long as it
+runs and arrives as deltas. A cloud provider taking a minute to answer never reaches
+this timeout. `history` is a local session read and `abort` calls `ctx.abort()`, both
+immediate.
 
 ### State and history are separate mechanisms
 
@@ -383,7 +395,16 @@ it refreshes.
 ## 6. Bridge design
 
 Mode gate: active when `ctx.mode` is `"tui"` or `"rpc"`; inactive for `"json"` and
-`"print"`. No env escape hatch; quitting pi is the kill switch.
+`"print"`. No env escape hatch; quitting pi is the kill switch. The command is
+registered under the same gate, so a one-shot run exposes neither a bridge nor a
+slash command.
+
+Child pi processes count as harnesses. The subagent extension spawns `pi` in RPC
+mode, which passes the gate, so every subagent registers under its own harness id,
+appears in `/api/harnesses`, and can spawn the api-hub if none is running. That is
+accepted for the PoC: watching a subagent from the client is useful, and the short
+lifetime of those processes does not disturb the bridge count beyond the grace
+window. Filtering them would need a signal pi does not currently give the bridge.
 
 Responsibilities:
 
@@ -399,8 +420,18 @@ Responsibilities:
 - render the footer status from the live connection state
 - `session_shutdown`: clear the footer status, close the bridge connection, never
   kill the api-hub
-- `pi.registerCommand("pi-to-go", ...)`: advertised URL, bound address, bridge
-  status, api-hub failure reason, clients, drops, harness list
+- `pi.registerCommand("pi-to-go", ...)`: harness id, bind address, advertised name,
+  bridge status, api-hub failure reason, clients, drops, harness list
+
+The command prints both addresses, because the advertised `.local` name is the
+primary one everywhere and the bind address is the fallback when mDNS does not
+resolve on the client network:
+
+```text
+pi-to-go a3f91c
+api-hub 192.168.4.49:4599  (mac.local:4599)
+bridge connected, 1 client connected
+```
 
 Handled events: exactly those in the mapping table.
 
@@ -421,9 +452,9 @@ One assistant message is one turn, matching pi's own turn and matching the strea
 1. Skip every entry whose `type` is not `"message"`.
 2. `role: "user"` is remembered as the pending user text.
 3. `role: "assistant"` opens a new turn: `turn.id` is that entry's `id`,
-   `assistantText` is its text tailed to `viewTailChars`, and `userText` takes the
-   pending user text once, then the pending value is cleared so continuation rows
-   carry an empty `userText`.
+   `assistantText` is its text tailed to `viewTailChars` and terminated with an
+   ellipsis when it was cut, and `userText` takes the pending user text once, then
+   the pending value is cleared so continuation rows carry an empty `userText`.
 4. `role: "toolResult"` appends a tool row to the current turn with state `ok` or
    `error`.
 5. Keep the last `historyTurns`, drop the rest.
@@ -595,6 +626,7 @@ retryMs          2000
 backoffStartMs   5000
 backoffMaxMs     60000
 graceMs          30000
+requestTimeoutMs 5000   (bounds the bridge, never the model)
 sseQueueFrames   1000
 historyTurns     40
 viewTailChars    800
@@ -621,12 +653,14 @@ e2e:
 
 - config resolution, mode gate, api-hub argv, address resolution, advertise name
 - frame and body shapes
-- request handling: rejected `type`, non-string `message`
+- request handling: rejected `type`, non-string `message`, bridge timeout to 504
 - delivery: `auto` idle, `auto` streaming, explicit `steer` and `follow_up`, abort
 - `blocked` set and cleared from `ui_prompt_start` and `ui_prompt_end`
+- health and `/pi-to-go` carry both the bind address and the advertised name
 - footer: `buildFooterParts` for the ready, one-client, several-client and failed
   states, and that an empty state clears the slot
-- history: settled turns only, cap, in-flight turn absent, `turn.id` passthrough
+- history: settled turns only, cap, in-flight turn absent, `turn.id` passthrough,
+  ellipsis only when text was actually cut
 - delta coalescing at `batchMs`, verbatim at `0`, flush before control frames
 - spawn: probe-first, spawn-once, reuse, failure reason from the log tail, backoff
   progression and reset, no kill on `session_shutdown`
@@ -658,6 +692,7 @@ when the provider is unreachable. No gating, no skipping. This is the real gate.
   toast is reported by the losing bridge
 - stop all bridges, assert grace exit
 - occupy the port, assert the failure reason is reported from the log
+- suspend a bridge's event loop, assert the forwarded request returns 504 `timeout`
 
 Manual residue: three real TUI harnesses across three repos, real
 `pi-permission-system` prompts producing `blocked`, a remote client loading the
