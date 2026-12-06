@@ -31,6 +31,13 @@ Classify each claim before verifying it. The class decides the check.
 - A claim holds only when its failure condition has been tested and does not fire.
 - Unstated failure conditions are the most common review miss.
 
+## Computed values
+
+Every computed value in the artifact is a claim over its input domain. For each
+concatenation, range, order-dependent selection, or count, test the boundary
+inputs: empty, already-satisfied, first, last, off-by-one. The typical input
+proves nothing; only the boundary disproves.
+
 ## Mechanism walks
 
 - Trace each mechanism end to end: event to frame to render, spawn to bind to race.
@@ -50,7 +57,9 @@ Classify each claim before verifying it. The class decides the check.
 
 Label every finding.
 
-- Verified: evidence path given, line-anchored.
+- Verified: evidence path given, line-anchored. Re-run environment claims —
+  machine state, network, versions — and quote the command and its output.
+  Artifact-asserted facts are claims until re-run.
 - Asserted: reasoning only, no source. Say so.
 - Unknown: open. List it; never resolve by assumption.
 
@@ -58,7 +67,9 @@ Label every finding.
 
 Guidance, not mandate.
 
-- Order: blockers first, corrections second, verified last.
+- Order by blast radius: core function, safety, and invariants first;
+  conditional paths second; document completeness last. A finding's certainty
+  never outranks its severity.
 - Questions carry proposed solutions, numbered so the reader can reply by number.
 - A verdict may close the review.
 
