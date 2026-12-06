@@ -107,9 +107,18 @@ The advertised name strips a trailing `.local` from `os.hostname()` before
 appending — on macOS `os.hostname()` is already `Sams-MacBook-Pro.local`, and blind
 concatenation yields `Sams-MacBook-Pro.local.local`, which mDNS never resolves.
 (`scutil --get LocalHostName` is the darwin alternative; the strip rule needs no
-subprocess.) `advertiseHost` wins when set. At startup the bridge checks that the
-advertised name resolves to the bind address, and notifies when it does not. The
-bookmark survives a DHCP lease change even though the bind address does not.
+subprocess.) `advertiseHost` wins when set. At startup the bridge resolves the
+advertised name once, IPv4 family, and notifies only when it does not resolve at
+all. macOS answers a host's own `.local` name with `127.0.0.1` — `ping -c1
+Sams-MacBook-Pro.local` resolves to 127.0.0.1 — so loopback counts as resolution
+success, and a check comparing only against the bind address fires a notification
+on every start on the laptop itself. Name resolution is fast on this network,
+and the IPv4-family lookup the bridge performs is cheap. The seconds belong to
+the HTTP request by name: three `curl http://steamdeck.local:8080/v1/models`
+runs took 5.07s, 5.17s and 5.22s, while the same request to
+`http://192.168.4.32:8080/v1/models` answers immediately. The part that times
+out is the IPv6 probe for a remote `.local` name. The bookmark
+survives a DHCP lease change even though the bind address does not.
 
 ### Harness identity
 
@@ -157,9 +166,21 @@ turn = {
                                     // ISO session-entry timestamp
   userText,                         // empty on continuation rows; several steers
                                     // before one reply concatenate with newlines
-  assistantText,                    // tail to viewTailChars, ends with an
+  assistantText,                    // text blocks of the assistant message
+                                    // concatenated in contentIndex order and
+                                    // joined with newlines — one assistant
+                                    // message is a block array of TextContent |
+                                    // ThinkingContent | ToolCall, and thinking
+                                    // and tool-call blocks are dropped — then
+                                    // tailed to viewTailChars, ends with an
                                     // ellipsis when it was cut
-  tools: [ { toolCallId, name, state: "running"|"ok"|"error" } ]
+  tools: [ { toolCallId, name, state: "running"|"ok"|"error" } ],
+  stopped,                          // "stop" | "aborted" | "error" | null. pi's
+                                    // StopReason has seven values; length, toolUse,
+                                    // deferred and pending collapse to null, so
+                                    // "a normal tool-use turn ended" is null, not a
+                                    // pseudo-outcome. From AssistantMessage.stopReason
+                                    // and errorMessage.
 }
 
 GET /api/harnesses  -> { protocol: "1", harnesses: [ harness ] }
@@ -181,9 +202,16 @@ failure: { ok: false, code, error }
 `Model | undefined` and `ctx.thinkingLevel` is optional, so those fields are
 nullable and the client must tolerate null.
 
-`{ok:true}` means the bridge's `pi.sendUserMessage` call did not throw. It never
-means the message was delivered or a turn ran; it is a handoff. `busy` covers a
-bridge-side refusal to deliver, `bridge_error` a bridge-side execution failure.
+A turn carries why it ended. `stopped` is `AssistantMessage.stopReason`, and
+`stopReason: "error"` carries the `errorMessage`; an aborted run and a provider
+error must not render as a finished reply. `stopReason` supplies it on the stream
+side and the same value is read from the assistant entry in history, so both
+surfaces produce the same value.
+
+`{ok:true}` is the handoff and nothing more: it never means the message was
+delivered or a turn ran, and the delivery outcome is visible at the desk. `busy`
+and `bridge_error` stay declared protocol codes that the bridge never emits,
+because no API path reports a delivery failure.
 
 ### The bridge channel
 
@@ -236,11 +264,16 @@ Requests that forward to a bridge are bounded by `requestTimeoutMs`. No reply in
 that window means the bridge's event loop is blocked, which means pi is wedged, and
 the client gets a 504 with code `timeout` instead of a spinner that never stops.
 
+`pi.sendUserMessage` returns void and pi binds it fire-and-forget, routing its
+rejections to a desk-side extension error (`agent-session.js:2910-2916`). No model
+selected, no provider auth, and a missing `deliverAs` during a run all land as
+extension errors at the desk. The bridge's call cannot throw.
+
 This bounds the bridge only, never the model. `chat` answers when
-`pi.sendUserMessage` returns without throwing — a handoff, not an enqueue and not a
-delivery; the turn then runs for as long as it runs and arrives as deltas. A cloud
-provider taking a minute to answer never reaches this timeout. `history` is a local
-session read and `abort` calls `ctx.abort()`, both immediate.
+`pi.sendUserMessage` returns — a handoff, not an enqueue and not a delivery; the
+turn then runs for as long as it runs and arrives as deltas. A cloud provider
+taking a minute to answer never reaches this timeout. `history` is a local session
+read and `abort` calls `ctx.abort()`, both immediate.
 
 ### State and history are separate mechanisms
 
@@ -252,6 +285,10 @@ session read and `abort` calls `ctx.abort()`, both immediate.
 - `stream` opens with a single `state` frame sent by the hub from the harness
   object cached at register — no bridge round-trip — then live frames. It carries
   no history.
+- The bridge re-announces `state` for every harness on each `keepaliveMs` tick.
+  `idle`, `pending` and `blocked` are read from `ctx` at that moment, so a value
+  that changed with no pi event self-heals within one interval. Keepalive frames
+  stay api-hub-generated only; the state frames are the bridge's.
 
 Client sequence: fetch `/history`, then open `/stream`. History is read once per
 page load; the stream keeps it current from that point on. A turn that settles in
@@ -306,7 +343,7 @@ Headers are flushed immediately on open, before the first frame.
 | `ui_prompt_start` | `state` | `blocked` true |
 | `ui_prompt_end` | `state` | `blocked` false |
 | `turn_start` | `turn_start` | no payload |
-| `message_update` | `delta` | assistant text only, cumulative, coalesced; thinking and tool-call deltas dropped |
+| `message_update` | `delta` | assistant text only, coalesced; accumulated from `assistantMessageEvent.partial` per `contentIndex`, text blocks joined with newlines; `text_delta` carries a chunk and a partial, never a cumulative field |
 | `tool_execution_start` | `tool` | `state: "running"` |
 | `tool_execution_end` | `tool` | `state: ok` or `error` |
 | `turn_end` | `turn_end` | `id` = `messageEntryId`; when pi cannot resolve the id it skips the event and reports an extension error — the bridge then closes the open turn itself on the next `turn_start` or `agent_settled` |
@@ -324,6 +361,10 @@ Three rules fall out of this.
 
 1. `idle` flips at `agent_start` and `agent_settled`, never at `agent_end`.
    Retries, compaction, and queued continuations can still run after `agent_end`.
+   `agent_settled` is emitted in the `finally` of the run
+   (`agent-session.js:1552-1557`). A run that fails during preparation clears
+   activity without emitting `agent_settled` while `agent_start` has not fired yet
+   (`agent-session.js:1514-1520`, `:975-977`), so no stale busy state exists.
 2. `turn.id` is the assistant message entry id. `TurnEndEvent.messageEntryId`
    supplies it on the stream, and history derives the same value from the assistant
    entry it reads, so both sides produce an identical key for free. `turn_start`
@@ -388,9 +429,11 @@ While the harness is `blocked` on a terminal dialog, a chat is queued as `steer`
 and delivered after the current turn finishes; it is never rejected, and the reply
 is the same handoff.
 
-A successful reply means the message was handed off, not that the agent finished. A
-turn's completion signal is `agent_settled`, surfaced as the harness becoming
-`idle` in a `state` frame.
+A successful reply means the message was handed off, not that the agent finished.
+`pi.sendUserMessage` never throws into the bridge and never reports delivery, so
+every accepted chat answers `{ok:true}` and `busy` is not emitted. A turn's
+completion signal is `agent_settled`, surfaced as the harness becoming `idle` in a
+`state` frame.
 
 ## 5. API-hub design
 
@@ -407,6 +450,10 @@ Responsibilities:
 - HTTP and SSE for clients, bound to the resolved LAN address
 - static handler for `web/`
 - address-to-bridge routing, request/response correlation by id
+- POST guards before any forwarding: `Content-Type: application/json`, `message` a
+  string, `type` one of the three accepted values, and an `Origin` that is absent
+  or equal to `advertiseHost:port` or `bindAddress:port`. A failure is
+  `invalid_command` with a 400 and never reaches a bridge.
 - per-client SSE writer with a bounded queue of `sseQueueFrames`, drop-oldest,
   silent, with a counter
 - one global keepalive ticker writing to all live streams; the bridge never emits a
@@ -461,6 +508,8 @@ Responsibilities:
   handle for delivery, `ctx` for `abort()`, `isIdle()`, and state reads
 - re-announce on `session_start`; `model_select` and `thinking_level_select`
   rebuild the harness object's model and thinking fields
+- re-announce `state` every `keepaliveMs` from live `ctx` reads, so `pending` and
+  `blocked` do not wait for a pi event
 - render the footer status from the live connection state
 - `session_shutdown`: clear the footer status, close the bridge connection, never
   kill the api-hub
@@ -496,7 +545,10 @@ One assistant message is one turn, matching pi's own turn and matching the strea
 
 1. Skip every entry whose `type` is not `"message"`, and every `message` entry
    whose `message.role` is `"system"` — system entries carry the prompt loadout,
-   never conversation.
+   never conversation. History reads only `type: "message"` entries.
+   `CustomMessageEntry` participates in LLM context and is not a `message` entry,
+   so messages injected by other extensions are invisible to history. That is in
+   scope by choice.
 2. `message.role: "user"` is remembered as the pending user text; several steers
    before one assistant reply concatenate with newlines.
 3. `message.role: "assistant"` opens a new turn: `turn.id` is that entry's `id`,
@@ -508,6 +560,10 @@ One assistant message is one turn, matching pi's own turn and matching the strea
 5. Keep the last `historyTurns`, drop the rest.
 6. An assistant message with no preceding user message still opens a turn, with an
    empty `userText`.
+
+`assistantText` here is built by the same text-block join rule as the stream: the
+text blocks of one assistant message concatenated in `contentIndex` order and
+joined with newlines, so the stream and history produce identical text.
 
 Tool durations are not reported. They exist on live results and on `toolResult`
 entries, so excluding them is a scope choice, not a capability limit — a field
@@ -563,8 +619,10 @@ stale footer never survives.
   authentication it would let any page in any browser on the LAN steer the harness.
 - POST bodies must be `Content-Type: application/json`; anything else is 400. With
   CORS off, a cross-origin JSON POST triggers a preflight that fails.
-- Origin check on POST as defence in depth: reject requests whose Origin is present
-  and not the api-hub's own origin.
+- Origin check on POST as defence in depth: a request whose `Origin` is absent is
+  accepted, and any present `Origin` that is not one of the hub's own origins is
+  rejected. `advertiseHost:port` and `bindAddress:port` are both its own origins,
+  because §6 prints both addresses as usable URLs.
 - DNS rebinding is accepted for the PoC: a page that can reach the bind address can
   rebind a hostname to it, become same-origin, and read history. Listed here so it
   is never discovered by surprise.
@@ -614,10 +672,15 @@ Rules:
    `UIPromptEndEvent`, `SessionInfoChangedEvent`.
 5. Session reads use `SessionEntry` and `SessionMessageEntry` internally only.
    Nothing pi-shaped crosses the wire.
-6. The project devDependency on `@earendil-works/pi-coding-agent` is bumped
-   1.1.0 → 1.8.0 so typecheck compiles against the runtime the bridge ships with.
-   No `peerDependencies` entry: this package is a private root, npm never installs
-   a root's own peers, and the entry would be inert.
+6. The project devDependency bump 1.1.0 → 1.8.0 covers
+   `@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`,
+   `@earendil-works/pi-agent-core` and `@earendil-works/pi-tui` together, so
+   typecheck compiles against the runtime the bridge ships with.
+   `pi-coding-agent@1.8.0` pins the other three at 1.8.0, so a single-package bump
+   leaves two copies of `pi-ai` and two `Model`/`Message` type identities at the
+   exact boundary this section protects. No `peerDependencies` entry: this package
+   is a private root, npm never installs a root's own peers, and the entry would
+   be inert.
 7. No `enum` in `wire.ts`, `config.ts`, or anything the api-hub loads. Node's type
    stripping cannot transform enums; use string literal unions.
 8. The api-hub runs under plain Node with type stripping, so every relative import
@@ -648,16 +711,18 @@ pi-extension-development/extensions/pi-to-go/
   api-hub/registry.ts  bridge registry, harness fan-out, prune
   api-hub/router.ts    address routing, correlation, SSE queues, grace exit
   api-hub/static.ts    static handler, MIME, path guard
+  api-hub/registry.spec.ts bridge table, publish-after-register, prune, clients push
+  api-hub/router.spec.ts   correlation, 404, 504, SSE drop, stream close, grace, keepalive
+  api-hub/static.spec.ts   MIME, traversal guard, %00, no-store
   index.spec.ts        mode gate, delivery paths, blocked, shutdown
   config.spec.ts       defaults, argv, interpreter selection, address resolution,
                        advertise-name rule, env overrides
   deps.spec.ts         injectable seams, spawn, probe, clock, log
   wire.spec.ts         frame and body shapes
   events.spec.ts       translation, coalescing, flush ordering
+  state.spec.ts        harness object, null fields, live reads
   view.spec.ts         turn grouping, truncation, cap
   spawn.spec.ts        probe, spawn-once, reuse, backoff, failure reason
-  api-hub/api-hub.spec.ts  registry, routing, SSE drop policy, grace, bind
-                       refusal, static MIME and traversal guard
   test-fixtures/ask-dialog.ts    fixture opening ctx.ui.select for blocked tests
   web/index.html       one static page: harness JSON, history, input, send, abort
   e2e/run.mjs          real api-hub plus real pi processes, scripted assertions
@@ -718,11 +783,13 @@ children and the hub at repo-local scratch and never touches a live api-hub.
 
 ## 11. Testing
 
-Coverage for pi-to-go runs under a separate `test:pi-to-go` script with PoC
-thresholds. The project-wide `npm test` bar of 99/99/99 stays untouched, so the
-hook gate for the six shipped extensions keeps its teeth. Tests exist because they
-are useful, not to satisfy a percentage. Typecheck, lint, and format stay gated as
-normal.
+E2E is the gauge for the proof of concept. Unit specs exist because they are
+useful, not to satisfy a percentage. `pi-extension-development/node.config.json`
+adds `extensions/pi-to-go/**` to `test-coverage-exclude`, so the project-wide
+99/99/99 bar keeps measuring the six shipped extensions and pi-to-go source is not
+measured by it. `npm test` runs every colocated spec, pi-to-go included. No
+coverage threshold is set for pi-to-go anywhere. Typecheck, lint and format stay
+gated as normal.
 
 Specs cover the pure modules and the failure paths that are painful to reach from
 e2e:
@@ -740,6 +807,13 @@ e2e:
   states, and that an empty state clears the slot
 - history: settled turns only, cap, in-flight turn absent, `turn.id` passthrough,
   ellipsis only when text was actually cut
+- `turn.stopped` from `stopReason`, `errorMessage` on `stopReason: "error"`, and
+  the stream path and the history path producing the same value, and the
+  collapse of `length`, `toolUse`, `deferred` and `pending` to `null`
+- assistant text assembly: text blocks in `contentIndex` order joined with
+  newlines, thinking and tool-call blocks dropped, identical on both surfaces
+- state: null `model` and `thinking`, live `idle`, `pending` and `blocked` reads,
+  and the `keepaliveMs` state re-announce
 - delta coalescing at `batchMs`, verbatim at `0`, flush before control frames
 - spawn: probe-first, spawn-once, reuse, stale-socket unlink, failure reason from
   the post-spawn log window, toast once per reason, backoff progression and reset,
@@ -753,8 +827,10 @@ e2e:
 ### E2E
 
 `npm run e2e:pi-to-go`, a script, not a spec. It always runs the full show against
-the live steambox provider at `http://steamdeck.local:8080/v1` and **fails loudly**
-when the provider is unreachable. No gating, no skipping. This is the real gate.
+the live steambox provider at `http://192.168.4.32:8080/v1` — the LAN address of
+the same host `steamdeck.local` names — and **fails loudly** when the provider is
+unreachable. No gating, no skipping. This is the real gate. mDNS resolution costs
+seconds on this network, so the e2e config uses the address, not the name.
 
 - api-hub on a scratch port, socket, log, bind address, advertise name, under the
   gitignored `.pi-to-go-e2e/` directory
@@ -791,11 +867,11 @@ useful ranking is order and failure mode.
 
 | # | Deliverable | Proves | What blows up |
 | --- | --- | --- | --- |
-| M0 | `wire.ts`, `pi.ts`, `config.ts`, `deps.ts` + specs | protocol, pi boundary, address resolution, api-hub path | pi type names differ between the 1.1.0 devDep and the 1.8.0 runtime — bump the devDependency first |
+| M0 | `wire.ts`, `pi.ts`, `config.ts`, `deps.ts` + specs | protocol, pi boundary, address resolution, api-hub path | pi type names differ between the 1.1.0 devDependencies and the 1.8.0 runtime — bump `@earendil-works/pi-coding-agent`, `pi-ai`, `pi-agent-core` and `pi-tui` together, and the bump is part of M0 |
 | M1 | `api-hub/index.ts`, `registry.ts`, `router.ts`, `static.ts` + specs | stable URL, routing, grace, bind refusal, static, SSE queues | lifecycle races, grace cancellation, per-client queue accounting |
 | M2 | `bridge.ts`, `spawn.ts`, `state.ts`, `view.ts`, `events.ts` + specs | spawn-or-reuse, failure reporting, backoff, live state, translation | jiti wrapping, Node flags, delta flush ordering |
 | M3 | `index.ts` wiring + specs | mode gate, fan-out, commands, shutdown hygiene | event ordering around `agent_settled` |
-| M4 | `web/index.html`, `e2e/run.mjs`, `test-fixtures/` | real api-hub, real pi, real model, two harnesses, abort, blocked, one page | RPC-mode timing, steambox availability |
+| M4 | `web/index.html`, `e2e/run.mjs`, `test-fixtures/` | real api-hub, real pi, real model, two harnesses, abort, blocked, one page | RPC-mode timing, steambox availability at the LAN address `192.168.4.32:8080` per §11 |
 | M5 | three harnesses, remote client, bookmark | the PoC verdict | nothing new; acceptance run |
 
 M2 starts by proving the api-hub path resolver under jiti —
@@ -836,6 +912,15 @@ else in M2 runs if that fails.
     reset as retryable and recovers on its own. A 404 — the harness pruned, its id
     gone — is permanent and stops retrying, so that is the refresh case. The
     refresh-only recovery story is unchanged.
+13. An HTTP request to a `.local` name costs about five seconds on this
+    network: 5.07s, 5.17s and 5.22s for
+    `curl http://steamdeck.local:8080/v1/models`, against the same host
+    answering immediately at `192.168.4.32:8080`. Resolving the name by itself
+    is fast: `ping -c1 steamdeck.local` resolves in well under a tenth of a
+    second. The bookmark is the name; the address is the fallback; e2e uses
+    the address.
+14. Messages injected into context by other extensions (`CustomMessageEntry`) are
+    not conversation entries and never appear in history.
 
 ## 14. MVP backlog
 
@@ -853,13 +938,25 @@ wish list.
 ## 15. Repo integration
 
 - `install.sh` already loops every directory under
-  `pi-extension-development/extensions/` — rerun once for the new directory, no
-  edit.
+  `pi-extension-development/extensions/`, so the new directory needs no edit to
+  the script. The rerun belongs to the acceptance milestone, next bullet.
+- `install.sh` is not rerun until the acceptance milestone. The bridge stays
+  unlinked from `.pi/extensions/` while the project is under development, so no
+  development session attaches to the live api-hub. The sessions at risk are the
+  interactive ones, the harnesses this project is developed from: a linked bridge
+  is active in `tui` and `rpc` mode. A delegated subagent is not one of them —
+  subagents spawn `pi --mode json -p --no-session`, and `json` is excluded by the
+  mode gate, so a linked bridge never attaches to a subagent. The rerun is part of
+  the acceptance run.
 - No `.pi/settings.json` change: the bridge is active by default for qualifying
   runs.
-- `pi-extension-development/package.json` gains `e2e:pi-to-go`, a separate
-  `test:pi-to-go` script with PoC thresholds (the `test` script and its 99 bar stay
-  untouched), and the devDependency bump to 1.8.0.
+- `pi-extension-development/package.json` gains the `e2e:pi-to-go` script and the
+  devDependency bump 1.1.0 → 1.8.0 across `@earendil-works/pi-coding-agent`,
+  `@earendil-works/pi-ai`, `@earendil-works/pi-agent-core` and
+  `@earendil-works/pi-tui`. The `test` script and its 99/99/99 bar stay untouched,
+  and no coverage threshold is added for pi-to-go.
+- `pi-extension-development/node.config.json` gains `extensions/pi-to-go/**` in
+  `test-coverage-exclude`.
 - `pi-extension-development/.gitignore` gains the repo-local e2e scratch path
   `.pi-to-go-e2e/`.
 - `~/.pi-to-go/` is runtime state created lazily by the api-hub: `0700` directory,
@@ -881,6 +978,13 @@ wish list.
    `id`, the same value history derives. Caveat: when pi cannot resolve the id it
    skips `turn_end` and reports an extension error; the bridge closes the open turn
    itself (§3).
+6. Answered: yes. The advertised-name resolution check accepts loopback: macOS
+   answers a host's own `.local` name with `127.0.0.1`. The check is a one-shot
+   IPv4 lookup, cheap because it asks for one family, and notifies only when
+   the name does not resolve at all (§2).
+7. Answered by measurement: `ping -c1 Sams-MacBook-Pro.local` resolves to
+   127.0.0.1; the provider answers 200 at `192.168.4.32:8080`, and the same
+   request by name costs about five seconds.
 
 ## 17. Architecture reference
 
