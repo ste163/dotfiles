@@ -1,0 +1,440 @@
+/**
+ * The bridge's api-hub client: JSONL over the unix socket, one message per line,
+ * every message carrying `type` (pi-to-go.md §3 "The bridge channel", §6).
+ *
+ * Responsibilities, exactly as §6 lists them:
+ *
+ * - connect, and register carrying the first harness object, so a published row
+ *   is never empty; re-register on every new connection after an api-hub restart;
+ * - render the addresses the hub reports in `welcome`, never a local config guess
+ *   — a `bindHost` override makes a guess wrong (§3);
+ * - queue outbound lines capped at `sseQueueFrames`, drop-oldest, counted: a
+ *   wedged hub costs the bridge frames, not memory, and the count reaches
+ *   `/api/health` through the `drops` field of every `state` line. Every line
+ *   goes through that queue, and the queue is written until the socket's `write`
+ *   answers `false`; nothing more is written until the socket's `drain` event
+ *   says its buffer emptied (§5).
+ * - answer every forwarded request with a `reply` that echoes the `reqId` the hub
+ *   forwarded, on the same connection the request arrived on (C2.2's correlation
+ *   contract: the hub keys correlation by bridge id plus `reqId`);
+ * - `chat` through the injected pi handle's `sendUserMessage`, with `deliverAs`
+ *   mapped from the wire `kind` and always answering `{ ok: true }` — a handoff,
+ *   never a delivery report (§4);
+ * - `abort` through the injected ctx handle's `abort()`, and `history` from
+ *   `view.buildTurns` over the injected entries (§3, §6);
+ * - reconnect on the retry tick, and on shutdown close the connection and never
+ *   kill the api-hub (§2).
+ *
+ * The bridge never sends `keepalive` (§3): that tag is api-hub-generated, and
+ * `sendFrame` drops it. The bridge never invents a protocol code: `bridge_error`
+ * is the hub's mapping of an `ok: false` answer, and a bridge that cannot serve
+ * answers `{ reqId, ok: false, error }` with a plain string.
+ *
+ * pi and ctx arrive as injected handles, session entries as an injected array,
+ * and the socket, clock, timer, spawn and notify seams come from `deps.ts`, so
+ * every behaviour here is specced with no pi runtime, no socket, no clock wait
+ * and no disk (§11).
+ */
+
+import type { PiToGoConfig } from "./config.ts";
+import type { BridgeSocket, PiToGoDeps, TimerHandle } from "./deps.ts";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "./pi.ts";
+import { buildTurns } from "./view.ts";
+import {
+  type BridgeReply,
+  type BridgeToHub,
+  type ChatType,
+  type Frame,
+  type Harness,
+  type HubToBridge,
+} from "./wire.ts";
+
+/** `deliverAs` values pi accepts on `sendUserMessage` (§4). */
+export type DeliverAs = "steer" | "followUp";
+
+/**
+ * The delivery seam: the fields of `pi.sendUserMessage` this project uses.
+ * `chatHandleFromApi` is the compile-time binding that keeps it pi-shaped.
+ */
+export interface PiChatHandle {
+  sendUserMessage(content: string, options: { deliverAs: DeliverAs }): void;
+}
+
+/** The abort seam: `ctx.abort()` (§3 "Requests that forward to a bridge"). */
+export type PiAbortHandle = Pick<ExtensionContext, "abort">;
+
+/**
+ * Compile-time conformance: pi's own API satisfies the chat seam, so a pi change
+ * to `sendUserMessage` breaks here at compile time (§8 rules 1 and 2).
+ */
+export function chatHandleFromApi(api: ExtensionAPI): PiChatHandle {
+  return api;
+}
+
+/**
+ * `auto` is always delivered as `steer` — pi re-checks streaming internally, so
+ * no check-then-call race can lose the message; `steer` and `followUp` pass
+ * through (§4). The kind is derived from the wire line and never accepted from
+ * the client.
+ */
+export const DELIVER_AS: Record<ChatType, DeliverAs> = {
+  auto: "steer",
+  steer: "steer",
+  followUp: "followUp",
+};
+
+/** Map the wire delivery kind to pi's `deliverAs` (§4). */
+export function deliverAsFor(kind: ChatType): DeliverAs {
+  return DELIVER_AS[kind];
+}
+
+/** `reqId` carried on `register`; the hub never forwards a request with this id. */
+export const REGISTER_REQ_ID = "register";
+
+/** The addresses the hub reported in `welcome`, rendered as §2 renders them. */
+export interface BridgeAddresses {
+  /** `host:port` of the address the hub actually bound. */
+  readonly bindAddress: string;
+  /** The advertised `.local` name the hub publishes — the primary address. */
+  readonly advertisedName: string;
+  /** The URL the owner bookmarks: the advertised name, never a local guess. */
+  readonly url: string;
+}
+
+/** Everything a bridge instance needs from the outside. */
+export interface BridgeOptions {
+  /** Resolved config: protocol tag, socket path, queue cap, retry tick, history cap. */
+  readonly config: PiToGoConfig;
+  /** This harness's six hex characters, stable for the process lifetime (§2). */
+  readonly id: string;
+  /** `process.pid`, injected so a spec is deterministic. */
+  readonly pid: number;
+  /** Live harness reads, used for the first harness at register (§6). */
+  readonly harness: Harness;
+  /** Delivery handle: pi's `sendUserMessage`. */
+  readonly chat: PiChatHandle;
+  /** Abort handle: ctx's `abort`. */
+  readonly abort: PiAbortHandle;
+  /** Session branch reader: `ctx.sessionManager.getBranch()` (§6). */
+  readonly entries: () => readonly SessionEntry[];
+  /** Stream state reader for a `state` frame's harness payload. */
+  readonly readHarness: () => Harness;
+}
+
+/** The bridge handle. Every member is specced; nothing needs a live pi. */
+export interface Bridge {
+  /** Open the connection. A successful connect cancels the hub's grace window (§2). */
+  connect(): void;
+  /**
+   * `session_shutdown`: close the connection and stop retrying. The api-hub is
+   * never killed (§2, §6).
+   */
+  close(): void;
+  /** Send one stream frame on the bridge channel. `keepalive` is never sent (§3). */
+  sendFrame(frame: Frame): void;
+  /** Send a `state` line carrying the live harness and this bridge's drop count (§3). */
+  sendState(): void;
+  /** Process one received JSONL line. */
+  feed(line: string): void;
+  /** Addresses reported by the hub's `welcome`, null until one arrives (§3). */
+  readonly addresses: BridgeAddresses | null;
+  /** Frames dropped by the outbound queue cap, reported in every `state` line (§3). */
+  readonly drops: number;
+  /** Lines waiting for a live socket. */
+  readonly queued: number;
+  readonly connected: boolean;
+  /** True once `register` has been written on the current connection (§3). */
+  readonly registered: boolean;
+  /** Per-harness client count the hub pushed (§6). */
+  readonly clients: number;
+}
+
+/**
+ * Parse one received JSONL line into a hub->bridge message, null when it is not
+ * one. The runtime check stays as small as §8 rule 3 asks for: a JSON object with
+ * a string `type`.
+ */
+function parseHubLine(line: string): HubToBridge | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const type: unknown = (parsed as { type?: unknown }).type;
+  return typeof type === "string" ? (parsed as HubToBridge) : null;
+}
+
+/**
+ * Build the bridge over its deps seams. Nothing is opened at construction:
+ * `connect()` is the first call that touches a socket (§11).
+ */
+export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
+  const { config } = options;
+  const { sseQueueFrames } = config;
+
+  let socket: BridgeSocket | null = null;
+  let connected = false;
+  let registered = false;
+  let closed = false;
+  /** The socket answered `false` and has not answered `drain` since (§5). */
+  let inFlight = false;
+  let drops = 0;
+  let clients = 0;
+  let addresses: BridgeAddresses | null = null;
+  let retryTimer: TimerHandle | null = null;
+  let fragment = "";
+  const queue: string[] = [];
+
+  const writeLine = (message: BridgeToHub | HubToBridge | BridgeReply): void => {
+    const line = `${JSON.stringify(message)}\n`;
+    // Every line goes through the bounded queue: the queue is the only place a
+    // line lives, so a wedged hub costs the bridge frames, never memory, and a
+    // socket that answered `false` is written to again only on `drain` (§3, §5).
+    queue.push(line);
+    if (queue.length > sseQueueFrames) {
+      queue.shift();
+      drops += 1;
+    }
+    drain();
+  };
+
+  const drain = (): void => {
+    // No live socket: the queue holds what it holds, and the cap bounds it (§3).
+    if (socket === null || !connected) return;
+    // Stalled: the last write answered `false`, so the remainder waits for the
+    // socket's own `drain` event instead of piling into Node's send buffer (§5).
+    if (inFlight) return;
+    while (queue.length > 0) {
+      const line = queue.shift();
+      if (line === undefined) return;
+      if (!socket.write(line)) {
+        // The line is handed off (Node buffers it); everything after it stays in
+        // the bounded queue until `drain` says the buffer emptied (§5).
+        inFlight = true;
+        return;
+      }
+    }
+  };
+
+  const register = (): void => {
+    const first: Harness = options.harness;
+    // Register heads the queue: the hub ignores every line from a socket it has
+    // not registered, so the backlog goes out behind it, never ahead of it (§3).
+    queue.unshift(
+      `${JSON.stringify({
+        type: "register",
+        id: options.id,
+        pid: options.pid,
+        cwd: first.cwd,
+        protocol: config.protocol,
+        harness: first,
+        reqId: REGISTER_REQ_ID,
+      })}\n`,
+    );
+    drain();
+    registered = true;
+  };
+
+  const replyOk = (reqId: string, data: unknown): void => {
+    writeLine({ type: "reply", reqId, ok: true, data });
+  };
+
+  const replyFailed = (reqId: string, error: string): void => {
+    // `{ reqId, ok: false, error }` with a plain string: the hub carries it to the
+    // client verbatim at 502 `bridge_error` (C2.1). No protocol code is invented here.
+    writeLine({ type: "reply", reqId, ok: false, error });
+  };
+
+  const handleChat = (line: HubToBridge & { type: "chat" }): void => {
+    if (typeof line.message !== "string") {
+      replyFailed(line.reqId, "chat message must be a string");
+      return;
+    }
+    const kind: ChatType = line.kind;
+    try {
+      // A handoff, not an enqueue and not a delivery: every accepted chat answers
+      // `{ ok: true }` and `busy` is never emitted (§4).
+      options.chat.sendUserMessage(line.message, { deliverAs: deliverAsFor(kind) });
+    } catch (error) {
+      replyFailed(line.reqId, `sendUserMessage refused the handoff: ${String(error)}`);
+      return;
+    }
+    replyOk(line.reqId, { ok: true });
+  };
+
+  const handleHistory = (reqId: string): void => {
+    try {
+      const turns = buildTurns([...options.entries()], {
+        historyTurns: config.historyTurns,
+        viewTailChars: config.viewTailChars,
+        fallbackAt: deps.now(),
+      });
+      // A `history` answer without a `turns` array is a 502 at the hub, never an
+      // empty list, so the array is always present (C2.1).
+      replyOk(reqId, { protocol: config.protocol, turns });
+    } catch (error) {
+      replyFailed(reqId, `history read failed: ${String(error)}`);
+    }
+  };
+
+  const handleLine = (line: HubToBridge): void => {
+    switch (line.type) {
+      case "welcome": {
+        // The hub's own addresses beat every local config guess (§3).
+        addresses = {
+          bindAddress: line.bindAddress,
+          advertisedName: line.advertisedName,
+          url: `http://${line.advertisedName}:${String(config.port)}`,
+        };
+        return;
+      }
+      case "clients": {
+        clients = line.count;
+        return;
+      }
+      case "history": {
+        handleHistory(line.reqId);
+        return;
+      }
+      case "chat": {
+        handleChat(line);
+        return;
+      }
+      case "abort": {
+        options.abort.abort();
+        replyOk(line.reqId, { ok: true });
+        return;
+      }
+    }
+  };
+
+  /**
+   * Turn one stream frame into one bridge line. A `state` line carries this
+   * bridge's current drop count, and `keepalive` is hub-generated so it produces
+   * no line at all (§3).
+   */
+  const lineForFrame = (frame: Frame): BridgeToHub | null => {
+    switch (frame.type) {
+      case "state":
+        return { type: "state", harness: frame.payload, drops };
+      case "turn_start":
+        return { type: "turn_start", at: frame.at };
+      case "delta":
+        return { type: "delta", at: frame.at, text: frame.text };
+      case "tool":
+        return {
+          type: "tool",
+          at: frame.at,
+          toolCallId: frame.toolCallId,
+          name: frame.name,
+          state: frame.state,
+        };
+      case "turn_end":
+        return { type: "turn_end", at: frame.at, id: frame.id };
+      case "keepalive":
+        // The bridge never sends a keepalive; the hub's single ticker is its only source.
+        return null;
+    }
+  };
+
+  const attach = (sock: BridgeSocket): void => {
+    sock.onConnect(() => {
+      if (closed) return;
+      connected = true;
+      // A fresh socket has a fresh buffer (§5).
+      inFlight = false;
+      register();
+    });
+    // The socket's own cue that its buffer emptied: the queue resumes here and
+    // nowhere else (§5).
+    sock.onDrain(() => {
+      inFlight = false;
+      drain();
+    });
+    sock.onData((chunk: Buffer) => {
+      fragment += chunk.toString("utf8");
+      const lines = fragment.split("\n");
+      fragment = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.trim() === "") continue;
+        const message = parseHubLine(line);
+        if (message !== null) handleLine(message);
+      }
+    });
+    sock.onClose(reconnect);
+    sock.onError(reconnect);
+  };
+
+  const reconnect = (): void => {
+    connected = false;
+    registered = false;
+    if (closed || retryTimer !== null) return;
+    // Reconnect on the retry tick: the same path a first connect takes, so the
+    // bridge re-registers after an api-hub restart (§2, §6).
+    retryTimer = deps.setTimer(config.retryMs, () => {
+      retryTimer = null;
+      if (!closed) bridge.connect();
+    });
+  };
+
+  const bridge: Bridge = {
+    connect(): void {
+      if (closed) return;
+      connected = false;
+      registered = false;
+      inFlight = false;
+      fragment = "";
+      socket = deps.connectSocket(config.socketPath);
+      attach(socket);
+    },
+    close(): void {
+      closed = true;
+      if (retryTimer !== null) {
+        retryTimer.cancel();
+        retryTimer = null;
+      }
+      connected = false;
+      registered = false;
+      inFlight = false;
+      queue.length = 0;
+      // Closing this bridge's connection only. The extension never kills the
+      // api-hub (§2, §6), and this file holds no child handle to kill with.
+      if (socket !== null) socket.destroy();
+      socket = null;
+    },
+    sendFrame(frame: Frame): void {
+      const line = lineForFrame(frame);
+      if (line === null) return;
+      writeLine(line);
+    },
+    sendState(): void {
+      writeLine({ type: "state", harness: options.readHarness(), drops });
+    },
+    feed(line: string): void {
+      const message = parseHubLine(line);
+      if (message !== null) handleLine(message);
+    },
+    get addresses(): BridgeAddresses | null {
+      return addresses;
+    },
+    get drops(): number {
+      return drops;
+    },
+    get queued(): number {
+      return queue.length;
+    },
+    get connected(): boolean {
+      return connected;
+    },
+    get registered(): boolean {
+      return registered;
+    },
+    get clients(): number {
+      return clients;
+    },
+  };
+
+  return bridge;
+}

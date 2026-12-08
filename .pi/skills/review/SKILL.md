@@ -23,6 +23,9 @@ Classify each claim before verifying it. The class decides the check.
 - Existence: "X exists" — check the API, file, or type directly.
 - Wiring: "X connects to Y" — check the join, not just both endpoints.
 - Inference: "therefore Z" — check the reasoning, not just the premises.
+- Resource: "memory stays bounded" — the claim must name the mechanism that
+  bounds it (cap, drop, drain). A goal without a mechanism is unverified by
+  construction.
 
 ## Failure conditions
 

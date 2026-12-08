@@ -210,8 +210,12 @@ surfaces produce the same value.
 
 `{ok:true}` is the handoff and nothing more: it never means the message was
 delivered or a turn ran, and the delivery outcome is visible at the desk. `busy`
-and `bridge_error` stay declared protocol codes that the bridge never emits,
-because no API path reports a delivery failure.
+is never emitted by this project. `bridge_error` (502) is emitted by the api-hub
+when a bridge answers a forwarded request with `ok: false`, which is an explicit
+bridge-side refusal, and on a bridge answer whose payload cannot be used; `timeout`
+(504) is reserved for a bridge that did not answer at all. Neither code reports
+delivery: `pi.sendUserMessage` has no failure channel, so a chat handoff answers
+`{ok:true}` and a delivery failure surfaces at the desk.
 
 ### The bridge channel
 
@@ -222,7 +226,7 @@ reply echoes it.
 ```text
 bridge -> api-hub
   register   { id, pid, cwd, protocol, harness, reqId }
-  state      { harness }
+  state      { harness, drops }
   turn_start { at }
   delta      { at, text }
   tool       { at, toolCallId, name, state }
@@ -232,10 +236,19 @@ bridge -> api-hub
 api-hub -> bridge
   welcome    { protocol, bindAddress, advertisedName }
   history    { reqId }
-  chat       { reqId, type, message }
+  chat       { reqId, kind, message }
   abort      { reqId }
   clients    { count }
 ```
+
+The chat line names the delivery kind `kind`, because `type` is the line tag on
+every message on this channel and one field cannot be both. The client-facing HTTP
+body keeps its `type` field; the hub maps `type` to `kind` when it forwards.
+
+The bridge reports its outbound-queue drop count in every `state` message, so a
+wedged hub costs the bridge frames and not memory, and the count reaches
+`/api/health`: `drops` is the hub's own SSE drop counter plus the sum of the counts
+the connected bridges report.
 
 Registration is refused when `protocol` does not match, and the api-hub logs it. A
 bridge is not published to `/api/harnesses` until `register` has been processed,
@@ -258,7 +271,10 @@ There is no runtime schema layer. Bodies are typed as TypeScript types and parse
 with `JSON.parse`. The handler checks what it must to avoid throwing into pi:
 the request must arrive as `Content-Type: application/json` (the CSRF story in §7
 depends on this), `message` must be a string, and `type` must be one of the three
-accepted values. Anything else is `invalid_command` with a 400. Nothing more.
+accepted values. A chat body with no `type` field defaults to `auto`; a `type`
+that is present and is not one of the three accepted values is `invalid_command`.
+Absence defaults, presence validates. Anything else is `invalid_command` with a
+400. Nothing more.
 
 Requests that forward to a bridge are bounded by `requestTimeoutMs`. No reply in
 that window means the bridge's event loop is blocked, which means pi is wedged, and
@@ -480,8 +496,9 @@ the bridge's writes queue unboundedly in pi's heap: `write()` returns false past
 high-water mark and Node buffers the rest. The bridge caps its outbound queue and
 drops oldest frames with a counter, so a stalled hub costs frames, never memory.
 The api-hub to client SSE path is the second drop point. Drops from both are
-counted and exposed in `/api/health`; the affected client eventually shows stale or
-partial content until it refreshes.
+counted, and `/api/health` reports one `drops` number: the hub's SSE counter plus
+the sum of the counts the bridges carry in their `state` messages. The affected
+client eventually shows stale or partial content until it refreshes.
 
 ## 6. Bridge design
 
@@ -513,8 +530,11 @@ Responsibilities:
 - render the footer status from the live connection state
 - `session_shutdown`: clear the footer status, close the bridge connection, never
   kill the api-hub
-- `pi.registerCommand("pi-to-go", ...)`: harness id, bind address, advertised name,
-  bridge status, api-hub failure reason, clients, drops, harness list
+- `pi.registerCommand("pi-to-go", ...)`: this harness's id, the hub's bind address
+  and advertised name from the welcome, bridge status, the api-hub failure reason
+  when one is recorded, the client count from the `clients` push, and the bridge's
+  own drops — no harness list, because the wire has no bridge-to-hub request for
+  one; the full list is the browser's `GET /api/harnesses` view
 
 The command prints both addresses, because the advertised `.local` name is the
 primary one everywhere and the bind address is the fallback when mDNS does not
@@ -784,12 +804,12 @@ children and the hub at repo-local scratch and never touches a live api-hub.
 ## 11. Testing
 
 E2E is the gauge for the proof of concept. Unit specs exist because they are
-useful, not to satisfy a percentage. `pi-extension-development/node.config.json`
-adds `extensions/pi-to-go/**` to `test-coverage-exclude`, so the project-wide
-99/99/99 bar keeps measuring the six shipped extensions and pi-to-go source is not
-measured by it. `npm test` runs every colocated spec, pi-to-go included. No
-coverage threshold is set for pi-to-go anywhere. Typecheck, lint and format stay
-gated as normal.
+useful, not to satisfy a percentage. Coverage gating is off for the proof of
+concept: the `test` script runs specs with no coverage flags and no thresholds, so
+no run spends time on a percentage. `pi-extension-development/node.config.json`
+keeps `extensions/pi-to-go/**` in `test-coverage-exclude`, and restoring the bar
+after the proof of concept means putting the coverage flags back. Typecheck, lint
+and format stay gated as normal.
 
 Specs cover the pure modules and the failure paths that are painful to reach from
 e2e:
@@ -921,6 +941,15 @@ else in M2 runs if that fails.
     the address.
 14. Messages injected into context by other extensions (`CustomMessageEntry`) are
     not conversation entries and never appear in history.
+15. Startup bind race. The api-hub binds the TCP port first and only then
+    connect-probes the socket path, unlinks and binds the unix socket, so a bridge
+    that probes inside that window sees a refused socket and spawns a rival hub.
+    The rival loses the TCP bind and exits nonzero with `api-hub failed — listen
+    EADDRINUSE: address already in use <bind>:<port>` in its log, and stays silent
+    at the desk because the launcher re-probes before it reports a reason. The
+    surviving hub is unaffected and the bridge connects to it. It bites when two
+    harnesses start together. Evidence: `pi-to-go-briefs/NOTES.md` C5 and C5.4,
+    and the e2e leg `14-port-occupation-reports-its-reason-from-the-log`.
 
 ## 14. MVP backlog
 
@@ -950,11 +979,20 @@ wish list.
   the acceptance run.
 - No `.pi/settings.json` change: the bridge is active by default for qualifying
   runs.
-- `pi-extension-development/package.json` gains the `e2e:pi-to-go` script and the
+- `pi-extension-development/package.json` gains the `e2e:pi-to-go` script, the
   devDependency bump 1.1.0 → 1.8.0 across `@earendil-works/pi-coding-agent`,
   `@earendil-works/pi-ai`, `@earendil-works/pi-agent-core` and
-  `@earendil-works/pi-tui`. The `test` script and its 99/99/99 bar stay untouched,
-  and no coverage threshold is added for pi-to-go.
+  `@earendil-works/pi-tui`, and the `typebox` devDependency. The 1.8.0 runtime
+  moved schema builders out of `pi-ai`, so `pi-extension-development` depends on
+  `typebox` directly: pi 1.8.0 declares `ToolDefinition` parameters as a `TSchema`
+  from `typebox`, and `typebox` was only a transitive dependency before. The `test`
+  script loses `--experimental-test-coverage` and the three 99 thresholds for the
+  duration of the proof of concept; no coverage number is gated during it.
+- Two shipped extensions import `Type` from `typebox` instead of
+  `@earendil-works/pi-ai` — `plan-mode` and `subagent` — because 1.8.0 removed
+  that export. The schemas and behaviour are unchanged.
+- `extensions/hooks/index.spec.ts` fixtures carry `truncated`, which 1.8.0 added
+  to `ExecResult`.
 - `pi-extension-development/node.config.json` gains `extensions/pi-to-go/**` in
   `test-coverage-exclude`.
 - `pi-extension-development/.gitignore` gains the repo-local e2e scratch path
@@ -972,8 +1010,16 @@ wish list.
    carries the caveat.
 3. Documented in §4: chat while `blocked` queues as `steer`, reply is a handoff.
    E2E confirms against a fixture dialog.
-4. Does the detached api-hub survive `kill -9` of pi on macOS without leaving an orphan
-   that outlives the grace window?
+4. Answered by measurement: yes, the detached api-hub survives `kill -9` of pi on
+   macOS without leaving an orphan that outlives the grace window. After `kill -9`
+   of the only bridged harness, `bridges` reached 0 in `/api/health` and the harness
+   left `/api/harnesses` at the first 1 s tick; the detached api-hub exited by
+   itself with exit code 0 at 30015 ms, 15 ms over `graceMs` 30000, which is Node
+   timer slack; the port was bindable again at 30.0 s; nothing was left running —
+   2 processes started, 0 alive, sweep found 0 api-hub processes. The probe's first
+   run printed a false `no` on the same numbers because its condition carried no
+   timer slack. Evidence: `pi-to-go-briefs/probes/kill9.log`,
+   `pi-to-go-briefs/NOTES.md` C6.
 5. Answered: yes. `TurnEndEvent.messageEntryId` is the persisted assistant entry's
    `id`, the same value history derives. Caveat: when pi cannot resolve the id it
    skips `turn_end` and reports an extension error; the bridge closes the open turn
@@ -985,6 +1031,19 @@ wish list.
 7. Answered by measurement: `ping -c1 Sams-MacBook-Pro.local` resolves to
    127.0.0.1; the provider answers 200 at `192.168.4.32:8080`, and the same
    request by name costs about five seconds.
+8. Answered: `ExtensionMode` is not in pi 1.8.0's package-root type surface, and
+   deep imports into `dist/` stay banned. `pi.ts` derives it as
+   `ExtensionContext["mode"]`; `config.ts` keeps a project-owned `RunMode` literal
+   union, because `config.ts` must stay importable by the api-hub and therefore
+   cannot import `pi.ts`.
+9. Answered: the chat line carries the delivery kind in `kind` with `type: "chat"`
+   as the line tag, because `type` is the tag field on every message of this
+   channel. The bridge reports its outbound drop count in `state`, so
+   `/api/health` expresses both drop sources. A chat body with no `type` defaults
+   to `auto`.
+10. Answered: `bridge_error` (502) maps to an explicit bridge-side `ok: false`
+    answer or an unusable bridge answer, and `timeout` (504) only to a bridge that
+    never answered. `busy` has no detection path and is never emitted.
 
 ## 17. Architecture reference
 

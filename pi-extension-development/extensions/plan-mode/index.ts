@@ -16,7 +16,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { Type, type AssistantMessage, type TextContent } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type TextContent } from "@earendil-works/pi-ai";
 import {
   defineTool,
   isToolCallEventType,
@@ -26,6 +26,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
 import { join } from "node:path";
+import { Type } from "typebox";
 import { defaultDeps, type PlanModeDeps } from "./deps.ts";
 import {
   completeMessage,

@@ -1,0 +1,1466 @@
+/**
+ * The pi-to-go end-to-end driver (pi-to-go.md §11, brief C5): milestone M4's real
+ * gate. Plain node, no dependency, a script and not a spec — it runs a real api-hub,
+ * two real `pi --mode rpc` harnesses bridged to it, and the real local model at
+ * `http://192.168.4.32:8080/v1`, then asserts the whole §11 list in order.
+ *
+ * Nothing here is gated or skipped: the provider is proved reachable first, and an
+ * unreachable provider fails the run immediately with a non-zero exit (§11). The
+ * driver owns the whole show, so every child, every hub and the scratch tree it
+ * creates are torn down on every exit path, including a thrown assertion.
+ *
+ * Scratch (brief C5): everything under `pi-extension-development/.pi-to-go-e2e/`
+ * (gitignored), created by this script and emptied by it. The five `PI_TO_GO_*`
+ * overrides (§10) go to the api-hub and to every pi child, so nothing touches
+ * `~/.pi-to-go/` and nothing touches a live hub. The scratch port is asserted free
+ * before anything binds it. Children run with `--mode rpc`, `--session-dir` and
+ * `--agent-dir` inside the scratch tree, a scratch `models.json` declaring the
+ * steambox provider at the LAN address (never the `.local` name — §13 limit 13),
+ * `--no-extensions` so only what the run needs loads, and `-e` pointing at this
+ * extension (plus the dialog fixture where the blocked leg needs it).
+ *
+ * Protocol: RPC JSONL over each child's stdio. `extension_ui_request` lines that
+ * block (`select`, `input`, `confirm`, `editor`) are answered with the matching
+ * `extension_ui_response` — the blocked leg answers on demand, so it can read
+ * `blocked: true` while the dialog is open. Fire-and-forget lines (`notify`,
+ * `setStatus`, `setWidget`, `setTitle`, `set_editor_text`) are recorded and ignored,
+ * except where an assertion reads them: `notify` for the toast assertions and
+ * `setStatus` for the footer's client count.
+ *
+ * Style rules this file obeys: `Promise.all` for independent waits, recursion for
+ * dependent ones, no `await` inside a loop, a timeout on every wait, one short
+ * sentence per prompt, and assertions on frame shapes and state transitions — never
+ * on the quality of model prose.
+ *
+ * Hygiene rules: every discovery-dependent assertion polls the published harness list
+ * through the bounded `waitFor` (a single immediate read of a list the hub publishes
+ * asynchronously is not a check); the first failed assertion tears everything down and
+ * ends this process by itself with exit 1; and the run's whole output is appended
+ * synchronously to `pi-extension-development/.e2e-latest.log` — outside the scratch
+ * tree `makeTree()` wipes — so a failed run always leaves a readable log.
+ */
+
+import { spawn } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { networkInterfaces } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// --- Layout (§15, brief C5) ---
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+/** `extensions/pi-to-go`: the extension this run bridges. */
+const EXT_DIR = join(HERE, "..");
+const PROJECT = join(EXT_DIR, "..", "..");
+const SCRATCH = join(PROJECT, ".pi-to-go-e2e");
+
+/**
+ * What the run started, in the shape a failure needs to be read: every hub with
+ * its log base, every child with its label. `main` prints these when an
+ * assertion throws, so a failed run reports its own frames and log lines.
+ */
+const report = { hubs: [], children: [] };
+const HUB_ENTRY = join(EXT_DIR, "api-hub", "index.ts");
+const BRIDGE = join(EXT_DIR, "index.ts");
+const FIXTURE = join(EXT_DIR, "test-fixtures", "ask-dialog.ts");
+
+/**
+ * The durable run log, deliberately outside the scratch tree: `makeTree()` empties
+ * `.pi-to-go-e2e/` at the start of every run, so a log written inside it is wiped by
+ * the run that wrote it. `.e2e-latest.log` sits in `pi-extension-development`, where
+ * the project's `*.log` rule gitignores it, and every line is appended synchronously,
+ * so a failed run — and a run killed by a signal — leaves a readable log on disk.
+ */
+const LOG_PATH = join(PROJECT, ".e2e-latest.log");
+
+/** One log line, written synchronously. A log never decides the run's outcome. */
+const appendLog = (line) => {
+  try {
+    appendFileSync(LOG_PATH, `${line}\n`);
+  } catch {
+    // A log file that cannot be written is reported on the console, never fatal.
+  }
+};
+
+/** Run output: durable in `.e2e-latest.log`, and mirrored to stdout. */
+const log = (...args) => {
+  const line = args.join(" ");
+  appendLog(line);
+  console.log(line);
+};
+
+/** Failure output: durable in `.e2e-latest.log`, and mirrored to stderr. */
+const err = (...args) => {
+  const line = args.join(" ");
+  appendLog(line);
+  console.error(line);
+};
+
+/** §11: the run is always against the LAN address of the steambox host. */
+const PROVIDER_MODELS_URL = "http://192.168.4.32:8080/v1/models";
+const PROVIDER_BASE_URL = "http://192.168.4.32:8080/v1";
+const PROVIDER_MODEL = "swift-1.5-iq3_xxs";
+
+/** The fixture command the blocked leg fires, the name `ask-dialog.ts` registers. */
+const ASK_COMMAND = "/pi-to-go-ask";
+
+/** A scratch port, deliberately away from the 4599 default (§10). */
+const PORT = 45199;
+/** The plan's default port, asserted distinct from the scratch port. */
+const DEFAULT_PORT = 4599;
+
+// Timeouts. Generous for a local 262k-context model (§11); every wait has one.
+const T = {
+  provider: 15_000,
+  hubStart: 20_000,
+  http: 15_000,
+  register: 45_000,
+  discovery: 30_000,
+  keepalive: 50_000,
+  turn: 120_000,
+  steer: 120_000,
+  settle: 120_000,
+  abort: 90_000,
+  blocked: 45_000,
+  kill: 30_000,
+  clients: 45_000,
+  respawn: 120_000,
+  grace: 75_000,
+  refusal: 30_000,
+  timeout504: 20_000,
+};
+
+/** §10 keepalive interval, mirrored for the cadence assertion. */
+const KEEPALIVE_MS = 15_000;
+
+// --- Process bookkeeping: the driver kills only what it started ---
+
+/** Every process this run started, with a label for the log line. */
+const started = [];
+
+const track = (proc, label) => {
+  started.push({ proc, label });
+  return proc;
+};
+
+/**
+ * Kill everything this run started, bridges first.
+ *
+ * Reverse start order matters: a bridge respawns its hub when the hub dies under it,
+ * and a bridge-spawned hub is detached and unref'd, so it outlives the pi that made it.
+ * Killing in start order therefore kills a hub while its bridge is still alive and
+ * arms a respawn that appears after the sweep. Start order reversed kills every bridge
+ * before the hub it is connected to, so no bridge is alive to respawn anything.
+ */
+const killStarted = () => {
+  for (const { proc, label } of started.toReversed()) {
+    if (proc.exitCode !== null || proc.exitSignal !== null) continue;
+    try {
+      proc.kill("SIGKILL");
+      log(`cleanup: killed ${label} pid ${String(proc.pid)}`);
+    } catch (error) {
+      log(`cleanup: ${label} pid ${String(proc.pid)} already gone (${String(error.code)})`);
+    }
+  }
+};
+
+// --- Assertion machinery: loud, first failure ends the run ---
+
+let passed = 0;
+const assertionNames = [];
+/** Wall clock from the start of the run, printed with every assertion (§11 timings). */
+let runStartedAt = Date.now();
+const elapsed = () => `${((Date.now() - runStartedAt) / 1_000).toFixed(1)}s`;
+
+const ok = (name, detail) => {
+  passed += 1;
+  assertionNames.push(name);
+  log(
+    `ok   ${String(passed).padStart(2, "0")}  ${name}  @${elapsed()}${detail === undefined ? "" : ` (${detail})`}`,
+  );
+};
+
+/** Fail loudly: name, detail, non-zero exit. Nothing is weakened (§11). */
+const check = (name, condition, detail) => {
+  if (condition) {
+    ok(name, detail);
+    return;
+  }
+  err(`FAIL ${name}  @${elapsed()}: ${detail ?? "assertion failed"}`);
+  throw new Error(`assertion failed: ${name} — ${detail ?? ""}`);
+};
+
+const failLoudly = (message) => {
+  err(`FAIL ${message}`);
+  throw new Error(message);
+};
+
+/** One short-lived helper command, captured. `pgrep` and `lsof` are node-free tools. */
+const capture = (command, ...args) =>
+  new Promise((resolve) => {
+    const proc = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
+    let text = "";
+    proc.stdout.on("data", (chunk) => {
+      text += chunk.toString("utf8");
+    });
+    proc.on("error", () => resolve(""));
+    proc.on("exit", () => resolve(text));
+  });
+
+/**
+ * Sweep the api-hub processes this run caused, including the ones a bridge spawned.
+ *
+ * A bridge spawns the hub detached, so those hubs are not in `started` and they outlive
+ * the pi that spawned them. Each candidate is matched by its working directory: a hub
+ * whose cwd is inside the scratch tree belongs to this run and nothing else, so only
+ * those are killed. Foreign hubs — a hub on the default port, living under `~/.pi-to-go/`
+ * — are never touched.
+ */
+const sweepStaleHubs = async () => {
+  const found = await capture("pgrep", "-f", "api-hub/index.ts");
+  const pids = found
+    .split("\n")
+    .map((line) => Number.parseInt(line.trim(), 10))
+    .filter((pid) => Number.isFinite(pid) && pid > 0 && pid !== process.pid);
+  const known = new Set(started.map(({ proc }) => proc.pid));
+  const mine = pids.filter((pid) => !known.has(pid));
+  const verdicts = await Promise.all(
+    mine.map(async (pid) => {
+      const lines = (await capture("lsof", "-a", "-d", "cwd", "-p", String(pid), "-Fn"))
+        .split("\n")
+        .filter((line) => line.startsWith("n"))
+        .map((line) => line.slice(1));
+      const insideScratch = lines.some(
+        (path) => path === SCRATCH || path.startsWith(SCRATCH + "/"),
+      );
+      if (!insideScratch) return { pid, killed: false, cwd: lines[0] ?? "" };
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        return { pid, killed: false, cwd: "already gone" };
+      }
+      return { pid, killed: true, cwd: lines[0] ?? "" };
+    }),
+  );
+  const killed = verdicts.filter((verdict) => verdict.killed);
+  log(
+    `cleanup: ${String(mine.length)} untracked api-hub candidates, ${String(killed.length)} killed (${killed.map((verdict) => `${String(verdict.pid)} cwd ${verdict.cwd}`).join("; ")})`,
+  );
+};
+
+/** Bind-probe the scratch port: "free" is the proof a hub let go of it. */
+const portStateOf = (host) =>
+  new Promise((resolve) => {
+    const probe = createServer();
+    probe.once("error", (error) => {
+      resolve(String(error.code ?? "unknown"));
+    });
+    probe.listen(PORT, host, () => {
+      probe.close(() => resolve("free"));
+    });
+  });
+
+/** The §3 harness shape, checked field by field as it arrives over HTTP. */
+const shapeOk = (harness) =>
+  typeof harness.id === "string" &&
+  typeof harness.cwd === "string" &&
+  harness.model !== null &&
+  typeof harness.model.id === "string" &&
+  typeof harness.model.provider === "string" &&
+  typeof harness.idle === "boolean" &&
+  typeof harness.pending === "boolean" &&
+  typeof harness.blocked === "boolean";
+
+/** The harness of one child, matched by the cwd the child was started in. */
+const findHarness = (list, child) => list.find((harness) => harness.cwd === child.cwd);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The hub's published state, kept current by one recursive poller so every wait's
+ * condition stays synchronous. Discovery, `blocked`, `idle` and the client count are
+ * all read from this snapshot, never from a fresh request inside a polling loop.
+ */
+const live = { harnesses: [], health: null };
+const poller = { stop: true };
+const startPoller = (host) => {
+  poller.stop = false;
+  const tick = async () => {
+    if (poller.stop) return;
+    try {
+      const list = await get(host, "/api/harnesses", T.http);
+      live.harnesses = list.json?.harnesses ?? [];
+    } catch {
+      live.harnesses = [];
+    }
+    try {
+      const health = await get(host, "/api/health", T.http);
+      live.health = health.json;
+    } catch {
+      live.health = null;
+    }
+    await sleep(250);
+    return tick();
+  };
+  return tick();
+};
+
+/** Dependent waits recurse; a timeout on every one of them (§11). */
+const waitFor = async (label, timeoutMs, condition) => {
+  const startedAt = Date.now();
+  const tick = async () => {
+    const value = condition();
+    if (value !== undefined && value !== false && value !== null) return value;
+    if (Date.now() - startedAt > timeoutMs) failLoudly(`timeout waiting for ${label}`);
+    await sleep(200);
+    return tick();
+  };
+  return tick();
+};
+
+/**
+ * The same, for a condition that can only be measured asynchronously — a port
+ * probe is the one here. `waitFor`'s condition must be synchronous, because a
+ * Promise is truthy whatever the port is doing, so an async probe gets this.
+ */
+const waitForAsync = async (label, timeoutMs, probe) => {
+  const startedAt = Date.now();
+  const tick = async () => {
+    const value = await probe();
+    if (value === "free") return value;
+    if (Date.now() - startedAt > timeoutMs) {
+      failLoudly(`timeout waiting for ${label} (last port state ${String(value)})`);
+    }
+    await sleep(500);
+    return tick();
+  };
+  return tick();
+};
+
+// --- Scratch tree ---
+
+// ANSI spans arrive in the footer text pi reports over RPC; stripping them is the
+// whole reason this regex matches a control character.
+// oxlint-disable-next-line no-control-regex
+const stripAnsi = (text) => text.replace(/\u001b\[[0-9;]*m/g, "");
+
+const scratchPath = (...parts) => join(SCRATCH, ...parts);
+
+const makeTree = () => {
+  rmSync(SCRATCH, { recursive: true, force: true });
+  for (const dir of [
+    "",
+    "agent",
+    // One scratch state root per hub leg: the socket directory, its log directory,
+    // and the cwd the hub is spawned in. A spawn into a missing cwd is an ENOENT.
+    "run",
+    "run/logs",
+    "occ",
+    "occ/logs",
+    "final",
+    "final/logs",
+    "sessions/a",
+    "sessions/b",
+    "sessions/c",
+    "sessions/d",
+    "h-a",
+    "h-b",
+    "h-c",
+    "h-d",
+  ]) {
+    mkdirSync(scratchPath(dir), { recursive: true, mode: 0o700 });
+  }
+  // The scratch provider block, copied in shape from the real one: the address,
+  // never the `.local` name, and the real file's `"apiKey": "local"` dummy. No
+  // secret of any kind is written here (brief C5 ruling 4).
+  writeFileSync(
+    scratchPath("agent", "models.json"),
+    `${JSON.stringify(
+      {
+        providers: {
+          steambox: {
+            api: "openai-completions",
+            apiKey: "local",
+            baseUrl: PROVIDER_BASE_URL,
+            models: [
+              { contextWindow: 262144, id: PROVIDER_MODEL, input: ["text"], reasoning: true },
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+};
+
+/** The bind address: this machine's LAN IPv4, resolved, never hardcoded (§2). */
+const lanAddress = () => {
+  const interfaces = networkInterfaces();
+  const names = ["en0", "en1"];
+  for (const name of names) {
+    for (const address of interfaces[name] ?? []) {
+      if (address.family === "IPv4" && !address.internal) return address.address;
+    }
+  }
+  for (const list of Object.values(interfaces)) {
+    for (const address of list ?? []) {
+      if (address.family === "IPv4" && !address.internal) return address.address;
+    }
+  }
+  return null;
+};
+
+/** The five `PI_TO_GO_*` overrides for one leg (§10). Nothing reaches `~/.pi-to-go/`. */
+const hubEnv = (base, host) => ({
+  PI_TO_GO_PORT: String(PORT),
+  PI_TO_GO_SOCKET: scratchPath(base, "api-hub.sock"),
+  PI_TO_GO_LOG: scratchPath(base, "logs", "api-hub.log"),
+  PI_TO_GO_BIND_HOST: host,
+  // The address, not the `.local` name: an mDNS lookup costs seconds here (§13 limit 13).
+  PI_TO_GO_ADVERTISE_HOST: host,
+});
+
+const hubUrl = (host) => `http://${host}:${String(PORT)}`;
+
+// --- The api-hub process ---
+
+/** Spawn the hub detached, exactly as a bridge spawns it (§2). */
+const startHub = (base, host) => {
+  const proc = spawn(process.execPath, [HUB_ENTRY], {
+    cwd: scratchPath(base),
+    env: { ...process.env, ...hubEnv(base, host) },
+    detached: true,
+    stdio: "ignore",
+  });
+  proc.exits = [];
+  proc.on("exit", (code, signal) => {
+    proc.exits.push({ code, signal });
+  });
+  proc.unref();
+  report.hubs.push({ proc, base, label: `api-hub/${base}` });
+  return track(proc, `api-hub/${base}`);
+};
+
+const readLog = (base) => {
+  try {
+    return readFileSync(scratchPath(base, "logs", "api-hub.log"), "utf8");
+  } catch {
+    return "";
+  }
+};
+
+const logLines = (base) =>
+  readLog(base)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+// --- HTTP ---
+
+const get = async (host, path, timeoutMs) => {
+  const res = await fetch(`${hubUrl(host)}${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: res.status, text, json, headers: res.headers };
+};
+
+const post = async (host, path, body, timeoutMs) => {
+  const res = await fetch(`${hubUrl(host)}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: hubUrl(host) },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: res.status, text, json };
+};
+
+// --- SSE stream client ---
+
+/**
+ * One open `/api/harness/<id>/stream`. Frames arrive on a recursive read pump; the
+ * client keeps every frame with its arrival time, so cadence and ordering are
+ * assertable, and `done` records the hub closing the stream.
+ */
+const openStream = async (host, id, label) => {
+  const controller = new AbortController();
+  const res = await fetch(`${hubUrl(host)}/api/harness/${id}/stream`, {
+    signal: controller.signal,
+  });
+  const status = res.status;
+  const client = {
+    id,
+    label,
+    status,
+    frames: [],
+    done: false,
+    controller,
+    reader: null,
+    openedAt: Date.now(),
+  };
+  log(`stream ${label}: GET /api/harness/${id}/stream -> ${String(status)}`);
+  if (!res.ok || res.body === null) return client;
+  const reader = res.body.getReader();
+  client.reader = reader;
+  let fragment = "";
+  const push = (chunk) => {
+    // `reader.read()` hands back a Uint8Array: `Array.prototype.toString` ignores the
+    // encoding argument, so the bytes must go through Buffer to become text.
+    fragment += Buffer.from(chunk).toString("utf8");
+    const parts = fragment.split("\n\n");
+    fragment = parts.pop() ?? "";
+    for (const block of parts) {
+      const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+      if (dataLine === undefined) continue;
+      try {
+        client.frames.push({ frame: JSON.parse(dataLine.slice(6)), at: Date.now() });
+      } catch {
+        log(`stream ${label}: unparseable frame ${JSON.stringify(dataLine.slice(0, 80))}`);
+      }
+    }
+  };
+  const pump = async () => {
+    const chunk = await reader.read();
+    if (chunk.done) {
+      client.done = true;
+      return;
+    }
+    // `chunk.value` is a Uint8Array: hand the bytes to `push`, which decodes them.
+    push(chunk.value);
+    return pump();
+  };
+  // The pump owns the read loop; a failed stream read is recorded, never thrown.
+  pump().catch((error) => {
+    client.error = String(error.code ?? error.message ?? error);
+    client.done = true;
+  });
+  return client;
+};
+
+const closeStream = (client) => {
+  client.controller.abort();
+};
+
+const frameTypes = (client) => client.frames.map((entry) => entry.frame.type);
+
+/** The frames of one type, in arrival order. */
+const framesOf = (client, type) =>
+  client.frames.filter((entry) => entry.frame.type === type).map((entry) => entry.frame);
+
+/**
+ * The stream's whole frame census, hub-stamped and client-arrived. A failed stream
+ * assertion prints this, so the run reports the frames it saw (§11: fail loudly).
+ */
+const frameCensus = (client) =>
+  client.frames.map(
+    (entry) =>
+      `${entry.frame.type}@hub+${String(entry.frame.at - client.openedAt)}/in+${String(entry.at - client.openedAt)}`,
+  );
+
+const waitForFrame = (client, timeoutMs, label, predicate) =>
+  waitFor(
+    `${label}: a ${client.label} stream frame (${client.frames.length} seen: ${frameTypes(client).join(",")})`,
+    timeoutMs,
+    () => {
+      const found = client.frames.find((entry) => predicate(entry.frame, entry.at));
+      return found === undefined ? false : found;
+    },
+  );
+
+// --- The RPC child ---
+
+/** Answer shapes for the blocking `extension_ui_request` methods (§11). */
+const uiResponse = (request) => {
+  if (request.method === "confirm")
+    return { type: "extension_ui_response", id: request.id, confirmed: true };
+  if (request.method === "input")
+    return { type: "extension_ui_response", id: request.id, value: "yes" };
+  if (request.method === "editor")
+    return { type: "extension_ui_response", id: request.id, value: "yes" };
+  const first = (request.options ?? ["yes"])[0] ?? "yes";
+  return { type: "extension_ui_response", id: request.id, value: first };
+};
+
+/**
+ * One `pi --mode rpc` harness. The line protocol is spoken over its stdio: requests
+ * carry an id and the matching `response` resolves the waiter; UI requests are
+ * recorded so a blocking one can be answered on demand.
+ */
+const startChild = (name, host, base, extraExtensions) => {
+  const extensions = [BRIDGE, ...extraExtensions];
+  const args = [
+    "--mode",
+    "rpc",
+    "--provider",
+    "steambox",
+    "--model",
+    PROVIDER_MODEL,
+    // §11: a 262k-context local model against a 700s wall clock. The thinking level
+    // is a run knob, not an assertion: every §11 assertion reads frame shapes and
+    // state transitions, and none of them reads model prose.
+    "--thinking",
+    "minimal",
+    "--agent-dir",
+    scratchPath("agent"),
+    "--session-dir",
+    scratchPath("sessions", name),
+    "--no-extensions",
+    ...extensions.flatMap((path) => ["-e", path]),
+    "--approve",
+  ];
+  const proc = spawn("pi", args, {
+    cwd: scratchPath(`h-${name}`),
+    env: { ...process.env, ...hubEnv(base, host) },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const child = {
+    name,
+    proc,
+    cwd: scratchPath(`h-${name}`),
+    seq: 0,
+    lines: [],
+    events: [],
+    uiRequests: [],
+    answers: [],
+    notifies: [],
+    statuses: [],
+    responses: [],
+    errors: [],
+    pending: new Map(),
+    harnessId: null,
+  };
+  report.children.push(child);
+  let fragment = "";
+  proc.stdout.on("data", (chunk) => {
+    fragment += chunk.toString("utf8");
+    const parts = fragment.split("\n");
+    fragment = parts.pop() ?? "";
+    for (const line of parts) {
+      if (line.trim() === "") continue;
+      dispatch(child, line);
+    }
+  });
+  proc.stderr.on("data", (chunk) => {
+    child.errors.push(chunk.toString("utf8").trim());
+  });
+  track(proc, `pi/${name}`);
+  return child;
+};
+
+const dispatch = (child, line) => {
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    child.errors.push(`unparseable rpc line ${JSON.stringify(line.slice(0, 120))}`);
+    return;
+  }
+  child.lines.push(message.type);
+  if (message.type === "extension_ui_request") {
+    child.uiRequests.push(message);
+    if (message.method === "notify") child.notifies.push(message);
+    if (message.method === "setStatus") child.statuses.push(message);
+    return;
+  }
+  if (message.type === "response") {
+    child.responses.push(message);
+    const waiter = child.pending.get(message.id);
+    if (waiter !== undefined) {
+      child.pending.delete(message.id);
+      waiter(message);
+    }
+    return;
+  }
+  child.events.push({ type: message.type, at: Date.now(), message });
+};
+
+/**
+ * Fire a request line and return its id without waiting for the `response`.
+ *
+ * This is what a blocking dialog needs: pi answers a `prompt` line from inside
+ * `session.prompt`, and an extension command's handler is awaited first
+ * (`agent-session.js:1728-1733`, `preflightResult?.("handled")` after
+ * `_tryExecuteExtensionCommand`). A dialog *is* that handler, so its response lands
+ * only after the dialog is answered — waiting for it first would wait on an answer
+ * the driver has not given.
+ */
+const rpcFire = (child, command) => {
+  child.seq += 1;
+  const id = `${child.name}-${String(child.seq)}`;
+  child.proc.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
+  return id;
+};
+
+const answerUi = (child, request) => {
+  const response = uiResponse(request);
+  child.answers.push(response);
+  child.proc.stdin.write(`${JSON.stringify(response)}\n`);
+  return response;
+};
+
+const lastStatus = (child) => {
+  const last = child.statuses[child.statuses.length - 1];
+  return last === undefined ? "" : stripAnsi(last.statusText ?? "");
+};
+
+const eventCount = (child, type) => child.events.filter((event) => event.type === type).length;
+
+/**
+ * The whole §11 list, in order. Independent waits run under `Promise.all`; legs that
+ * depend on each other are one async function that recurses into the next. Every wait
+ * carries a timeout; the first failed assertion throws and `main` tears everything down.
+ */
+const run = async () => {
+  const host = lanAddress();
+  if (host === null) failLoudly("no non-loopback IPv4 here: the api-hub has no address to bind");
+  log(`bind and advertise host: ${host}`);
+  makeTree();
+
+  // --- Provider first, loudly. Unreachable ends the run: no gating, no skipping (§11) ---
+  const provider = await fetch(PROVIDER_MODELS_URL, { signal: AbortSignal.timeout(T.provider) })
+    .then(async (res) => ({ status: res.status, json: await res.json() }))
+    .catch((error) => ({ status: 0, json: null, error: String(error.code ?? error.message) }));
+  const providerIds = (provider.json?.data ?? []).map((entry) => entry.id);
+  check(
+    "0-provider-reachable",
+    provider.status === 200 && providerIds.includes(PROVIDER_MODEL),
+    `GET ${PROVIDER_MODELS_URL} -> ${String(provider.status)} ${JSON.stringify(providerIds)} ${String(provider.error ?? "")}`,
+  );
+
+  // --- The scratch port, asserted free before anything binds it ---
+  check("0-scratch-port-is-not-the-default", PORT !== DEFAULT_PORT, `scratch port ${String(PORT)}`);
+  const portState = await portStateOf(host);
+  check("0-scratch-port-free", portState === "free", `port ${String(PORT)}: ${portState}`);
+
+  // --- The api-hub, on the scratch socket, log, port and addresses (§10) ---
+  const hub = startHub("run", host);
+  const listening = await waitFor("the hub logging that it listens", T.hubStart, () => {
+    const line = logLines("run").find((candidate) => candidate.startsWith("api-hub listening on "));
+    return line === undefined ? false : line;
+  });
+  ok("0-api-hub-started", listening);
+  void startPoller(host);
+
+  // --- The page, served from the exact WEB_ROOT that static.ts resolves (§3) ---
+  const root = await get(host, "/", T.http);
+  const webPath = await get(host, "/web/index.html", T.http);
+  const served = root.text;
+  const plainPage =
+    !served.includes("<style") && !served.includes("<link") && !served.includes("http://");
+  check(
+    "0-page-served-at-root",
+    root.status === 200 &&
+      String(root.headers.get("content-type")).startsWith("text/html") &&
+      served.includes("pi-to-go") &&
+      served.includes("Send") &&
+      served.includes("Abort") &&
+      plainPage,
+    `GET / -> ${String(root.status)}, ${String(served.length)} bytes, no css, no link, no external asset`,
+  );
+  check(
+    "0-page-served-at-web-path",
+    webPath.status === 200 && webPath.text === served,
+    `GET /web/index.html -> ${String(webPath.status)}, identical bytes to GET /`,
+  );
+  const emptyList = await get(host, "/api/harnesses", T.http);
+  check(
+    "0-harnesses-endpoint-answers",
+    emptyList.status === 200 &&
+      emptyList.json?.protocol === "1" &&
+      Array.isArray(emptyList.json.harnesses),
+    `GET /api/harnesses -> ${String(emptyList.status)} ${JSON.stringify(emptyList.json)}`,
+  );
+
+  // --- §11.1: two real bridged rpc harnesses ---
+  const a = startChild("a", host, "run", []);
+  const b = startChild("b", host, "run", [FIXTURE]);
+  const two = await waitFor("both harnesses published", T.register, () => {
+    const list = live.harnesses;
+    const first = findHarness(list, a);
+    const second = findHarness(list, b);
+    if (first === undefined || second === undefined) return false;
+    return { list, first, second };
+  });
+  const bridged = (child) => {
+    const footer = lastStatus(child);
+    return footer.includes("id:") && footer.includes("url:") && !footer.includes("api-hub failed");
+  };
+  // The footer is written on the bridge's first `state` frame, which the desk sees
+  // as a `setStatus` line. Registration lands before it, so the footer is waited
+  // for, never sampled: a sample races the first state frame by milliseconds.
+  const footers = await waitFor("both bridged harnesses rendering their footer", T.register, () =>
+    bridged(a) && bridged(b) ? [lastStatus(a), lastStatus(b)] : false,
+  );
+  check(
+    "1-two-bridged-rpc-harnesses",
+    two.list.length === 2 &&
+      /^[0-9a-f]{6}$/.test(two.first.id) &&
+      /^[0-9a-f]{6}$/.test(two.second.id) &&
+      two.first.id !== two.second.id &&
+      bridged(a) &&
+      bridged(b),
+    `ids ${two.first.id} (${a.name}) and ${two.second.id} (${b.name}); footers: ${JSON.stringify(footers)}`,
+  );
+  a.harnessId = two.first.id;
+  b.harnessId = two.second.id;
+
+  // --- §11.2: discovery lists both with live state ---
+  const listed = two.list;
+  check(
+    "2-discovery-lists-both-with-live-state",
+    listed.length === 2 &&
+      listed.every(shapeOk) &&
+      listed.every((harness) => harness.model.provider === "steambox") &&
+      listed.every((harness) => harness.blocked === false),
+    listed
+      .map((harness) => `${harness.id} ${harness.model.id} idle=${String(harness.idle)}`)
+      .join("; "),
+  );
+
+  // --- §11.3 (stream on b) and §11.5/4/6 (chat on a): independent, so they run together ---
+  const keepaliveLeg = async () => {
+    const streamB = await openStream(host, b.harnessId, "b");
+    const opening = await waitForFrame(
+      streamB,
+      T.discovery,
+      "the opening frame",
+      (frame) => frame.type !== undefined,
+    );
+    check(
+      "3-stream-opens-with-a-state-frame",
+      opening.frame.type === "state" && opening.frame.payload?.id === b.harnessId,
+      `first frame ${opening.frame.type} carrying harness ${String(opening.frame.payload?.id)}`,
+    );
+    const beats = await waitFor("two keepalive frames", T.keepalive, () => {
+      const found = framesOf(streamB, "keepalive");
+      return found.length >= 2 ? found : false;
+    });
+    // Cadence is measured on the hub's own `at` stamps: one client read can carry
+    // several frames, and every frame in a chunk shares one arrival time, so the
+    // client clock cannot measure a 15000ms interval. `frame.at` is the hub's
+    // ticker stamp, which is the interval §11 asserts (§3, §10).
+    const stamps = framesOf(streamB, "keepalive").map((frame) => frame.at);
+    const gaps = stamps.slice(1).map((at, index) => at - (stamps[index] ?? 0));
+    const smallest = gaps.length === 0 ? 0 : Math.min(...gaps);
+    const largest = gaps.length === 0 ? 0 : Math.max(...gaps);
+    check(
+      "3-then-keepalive-cadence",
+      beats.length >= 2 &&
+        gaps.length >= 1 &&
+        smallest >= KEEPALIVE_MS &&
+        largest <= KEEPALIVE_MS + 6_000,
+      `${String(beats.length)} keepalive frames, hub-stamped gaps ${JSON.stringify(gaps)}ms against the ${String(KEEPALIVE_MS)}ms interval; stream b census ${JSON.stringify(frameCensus(streamB))}`,
+    );
+    return streamB;
+  };
+
+  const chatLeg = async () => {
+    const streamA = await openStream(host, a.harnessId, "a");
+    const openedAt = Date.now();
+    const handoff = await post(
+      host,
+      `/api/harness/${a.harnessId}/chat`,
+      { type: "auto", message: "Say hello in three words." },
+      T.http,
+    );
+    check(
+      "5-chat-answers-a-handoff",
+      handoff.status === 200 && handoff.json?.ok === true,
+      `POST chat -> ${String(handoff.status)} ${JSON.stringify(handoff.json)}`,
+    );
+    const turnStart = await waitForFrame(
+      streamA,
+      T.turn,
+      "turn_start",
+      (frame) => frame.type === "turn_start",
+    );
+    const delta = await waitForFrame(
+      streamA,
+      T.turn,
+      "a delta with text",
+      (frame) => frame.type === "delta" && frame.text.length > 0,
+    );
+    const turnEnd = await waitForFrame(
+      streamA,
+      T.turn,
+      "turn_end carrying a turn id",
+      (frame) => frame.type === "turn_end" && typeof frame.id === "string" && frame.id.length > 0,
+    );
+    const settled = await waitForFrame(
+      streamA,
+      T.settle,
+      "agent_settled as a state frame with idle true",
+      (frame, at) => frame.type === "state" && frame.payload.idle === true && at >= turnEnd.at,
+    );
+    const piSettled = await waitFor(
+      "pi's own agent_settled event line",
+      T.settle,
+      () => eventCount(a, "agent_settled") >= 1,
+    );
+    check(
+      "5-turn-start-delta-turn-end-agent-settled",
+      turnStart.frame.type === "turn_start" &&
+        delta.frame.text.length > 0 &&
+        typeof turnEnd.frame.id === "string" &&
+        settled.frame.payload.idle === true &&
+        piSettled === true &&
+        turnStart.at >= openedAt,
+      `turn_start, then ${String(delta.frame.text.length)} chars of cumulative delta, then turn_end id ${turnEnd.frame.id}, then state idle true and pi's agent_settled`,
+    );
+    const settledRows = await get(host, `/api/harness/${a.harnessId}/history`, T.http);
+    const rows = settledRows.json?.turns ?? [];
+    const first = rows[0];
+    check(
+      "4-history-returns-settled-turns-only",
+      settledRows.status === 200 &&
+        rows.length === 1 &&
+        first !== undefined &&
+        first.userText === "Say hello in three words." &&
+        first.assistantText.length > 0 &&
+        Array.isArray(first.tools) &&
+        typeof first.at === "number" &&
+        typeof first.id === "string",
+      `${String(rows.length)} settled row: userText ${JSON.stringify(first?.userText)}, assistantText ${String(first?.assistantText.length ?? 0)} chars, stopped ${JSON.stringify(first?.stopped)}`,
+    );
+
+    // An in-flight turn belongs to the stream and never to history (§3, §11).
+    const inflight = await post(
+      host,
+      `/api/harness/${a.harnessId}/chat`,
+      { type: "auto", message: "Describe the sea in ninety words." },
+      T.http,
+    );
+    check(
+      "4-in-flight-run-started",
+      inflight.status === 200 && inflight.json?.ok === true,
+      `POST chat -> ${String(inflight.status)} ${JSON.stringify(inflight.json)}`,
+    );
+    const inflightStart = await waitForFrame(
+      streamA,
+      T.turn,
+      "the in-flight turn_start",
+      (frame, at) => frame.type === "turn_start" && at > turnEnd.at,
+    );
+    const inflightDelta = await waitForFrame(
+      streamA,
+      T.turn,
+      "an in-flight delta",
+      (frame, at) => frame.type === "delta" && at > inflightStart.at,
+    );
+    const duringRun = await get(host, `/api/harness/${a.harnessId}/history`, T.http);
+    const duringRows = duringRun.json?.turns ?? [];
+    check(
+      "4-history-never-carries-the-in-flight-turn",
+      duringRows.length === rows.length && duringRows.every((row) => row.assistantText.length > 0),
+      `mid-run history returns ${String(duringRows.length)} settled rows while the stream is mid turn (delta of ${String(inflightDelta.frame.text.length)} chars in flight)`,
+    );
+
+    // --- §11.6: steer mid-run, with the deltas continuing into the next turn ---
+    const deltasBefore = framesOf(streamA, "delta").length;
+    const steered = await post(
+      host,
+      `/api/harness/${a.harnessId}/chat`,
+      { type: "steer", message: "Make it about mountains instead." },
+      T.http,
+    );
+    check(
+      "6-steer-is-accepted-mid-run",
+      steered.status === 200 && steered.json?.ok === true,
+      `POST steer -> ${String(steered.status)} ${JSON.stringify(steered.json)}`,
+    );
+    const nextTurn = await waitForFrame(
+      streamA,
+      T.steer,
+      "the next turn_start",
+      (frame, at) => frame.type === "turn_start" && at > inflightStart.at,
+    );
+    const nextDelta = await waitForFrame(
+      streamA,
+      T.steer,
+      "a delta in the next turn",
+      (frame, at) => frame.type === "delta" && at > nextTurn.at,
+    );
+    const nextEnd = await waitForFrame(
+      streamA,
+      T.steer,
+      "the next turn_end",
+      (frame, at) => frame.type === "turn_end" && at > nextTurn.at,
+    );
+    const settledAgain = await waitForFrame(
+      streamA,
+      T.settle,
+      "the harness to settle",
+      (frame, at) => frame.type === "state" && frame.payload.idle === true && at >= nextEnd.at,
+    );
+    check(
+      "6-steer-continues-the-delta-stream-into-the-next-turn",
+      framesOf(streamA, "delta").length > deltasBefore &&
+        nextDelta.at > nextTurn.at &&
+        nextEnd.at >= nextDelta.at &&
+        settledAgain.frame.payload.idle === true,
+      `${String(framesOf(streamA, "delta").length - deltasBefore)} delta frames after the steer, spanning a new turn_start and turn_end, ending idle`,
+    );
+    return { streamA, settledCount: rows.length };
+  };
+
+  const [streamB, legA] = await Promise.all([keepaliveLeg(), chatLeg()]);
+
+  // --- §11.7: abort a long run; the harness goes idle and takes the next prompt ---
+  const longRun = await post(
+    host,
+    `/api/harness/${a.harnessId}/chat`,
+    { type: "auto", message: "Describe the wind in a hundred and forty words." },
+    T.http,
+  );
+  check(
+    "7-a-long-run-is-running",
+    longRun.status === 200 && longRun.json?.ok === true,
+    `POST chat -> ${String(longRun.status)} ${JSON.stringify(longRun.json)}`,
+  );
+  const abortMarker = Date.now();
+  const longDelta = await waitForFrame(
+    legA.streamA,
+    T.turn,
+    "a delta from the long run",
+    (frame, at) => frame.type === "delta" && frame.text.length > 0 && at > abortMarker,
+  );
+  const aborted = await post(host, `/api/harness/${a.harnessId}/abort`, {}, T.http);
+  const idleFrame = await waitForFrame(
+    legA.streamA,
+    T.abort,
+    "a state frame with idle true after the abort",
+    (frame, at) => frame.type === "state" && frame.payload.idle === true && at > longDelta.at,
+  );
+  const idleInDiscovery = await waitFor("discovery reporting the harness idle", T.discovery, () => {
+    const harness = findHarness(live.harnesses, a);
+    return harness === undefined ? false : harness.idle === true;
+  });
+  const afterAbort = await post(
+    host,
+    `/api/harness/${a.harnessId}/chat`,
+    { type: "auto", message: "Say goodbye in two words." },
+    T.http,
+  );
+  const freshTurn = await waitForFrame(
+    legA.streamA,
+    T.turn,
+    "a turn_start for the prompt after the abort",
+    (frame, at) => frame.type === "turn_start" && at > longDelta.at,
+  );
+  check(
+    "7-abort-leaves-the-harness-idle-and-accepting",
+    aborted.status === 200 &&
+      aborted.json?.ok === true &&
+      idleFrame.frame.payload.idle === true &&
+      idleInDiscovery === true &&
+      afterAbort.status === 200 &&
+      freshTurn.frame.type === "turn_start",
+    `POST abort answered ${JSON.stringify(aborted.json)}; state idle true; discovery idle true; the next prompt opened a turn`,
+  );
+
+  // --- §11.8: the fixture opens ctx.ui.select; blocked, then cleared ---
+  const askId = rpcFire(b, { type: "prompt", message: ASK_COMMAND });
+  const dialog = await waitFor("the fixture's ctx.ui.select request", T.blocked, () => {
+    const request = b.uiRequests.find((candidate) => candidate.method === "select");
+    return request === undefined ? false : request;
+  });
+  const blockedSeen = await waitFor("discovery reporting the harness blocked", T.discovery, () => {
+    const harness = findHarness(live.harnesses, b);
+    return harness === undefined ? false : harness.blocked === true;
+  });
+  const blockedHarness = findHarness(live.harnesses, b);
+  answerUi(b, dialog);
+  const clearedSeen = await waitFor("discovery clearing blocked", T.discovery, () => {
+    const harness = findHarness(live.harnesses, b);
+    return harness === undefined ? false : harness.blocked === false;
+  });
+  // The `prompt` answer arrives once the handler settles, i.e. after the answer: the
+  // disposition is the proof the fixture command ran through pi's own command path.
+  const handled = await waitFor(
+    `the rpc response to the fixture command on ${b.name}`,
+    T.blocked,
+    () => {
+      const found = b.responses.find((response) => response.id === askId);
+      return found === undefined ? false : found;
+    },
+  );
+  const answered = b.answers[0];
+  check(
+    "8-fixture-select-reports-blocked-then-cleared",
+    blockedSeen === true &&
+      clearedSeen === true &&
+      answered !== undefined &&
+      handled.success === true &&
+      handled.data?.disposition === "handled",
+    `extension_ui_request select ${JSON.stringify(dialog.options)} answered ${JSON.stringify(answered)}; blocked ${JSON.stringify(blockedHarness?.blocked)} then cleared; rpc response ${JSON.stringify(handled)}`,
+  );
+
+  // --- §11.9: kill one harness; discovery drops it and the other keeps streaming ---
+  const framesOnA = legA.streamA.frames.length;
+  const bPid = b.proc.pid;
+  const killAt = Date.now();
+  b.proc.kill("SIGKILL");
+  const goneB = await waitFor(
+    "the killed harness leaving discovery",
+    T.kill,
+    () => findHarness(live.harnesses, b) === undefined,
+  );
+  // Bounded by the kill: only a frame that arrives after it proves the survivor streams.
+  const keptStreaming = await waitForFrame(
+    legA.streamA,
+    T.keepalive,
+    "a keepalive on the surviving harness after the kill",
+    (frame, at) => frame.type === "keepalive" && at > killAt,
+  );
+  check(
+    "9-kill-drops-a-harness-while-the-other-keeps-streaming",
+    goneB === true && legA.streamA.frames.length > framesOnA && streamB.done === true,
+    `pid ${String(bPid)} killed; ${b.harnessId} gone from discovery; the surviving stream delivered a ${keptStreaming.frame.type} frame after the kill; the killed harness's own stream closed`,
+  );
+
+  // A third harness keeps a bridge alive for the legs that follow.
+  const c = startChild("c", host, "run", []);
+  const cHarness = await waitFor("the third harness registering", T.register, () => {
+    const harness = findHarness(live.harnesses, c);
+    return harness === undefined ? false : harness;
+  });
+  c.harnessId = cHarness.id;
+  ok("10-third-harness-bridged", `id ${cHarness.id}`);
+
+  // --- §11.10: kill one harness; that harness's open stream closes ---
+  const killedStream = legA.streamA;
+  const aPid = a.proc.pid;
+  a.proc.kill("SIGKILL");
+  const streamClosed = await waitFor(
+    "the killed harness's open stream to close",
+    T.kill,
+    () => killedStream.done === true,
+  );
+  const goneA = await waitFor(
+    "the killed harness leaving discovery",
+    T.kill,
+    () => findHarness(live.harnesses, a) === undefined,
+  );
+  check(
+    "10-killing-a-harness-closes-its-open-stream",
+    streamClosed === true && goneA === true,
+    `pid ${String(aPid)} killed; stream on ${killedStream.id} reported done; harness absent from discovery`,
+  );
+
+  // --- §11.11: the hub pushes the per-harness client count to the bridge ---
+  const zeroBefore = await waitFor("health reporting zero clients", T.clients, () => {
+    const health = live.health;
+    return health === null ? false : health.clients === 0;
+  });
+  const streamC = await openStream(host, c.harnessId, "c");
+  const oneClient = await waitFor("health reporting one client", T.clients, () => {
+    const health = live.health;
+    return health === null ? false : health.clients === 1;
+  });
+  const bridgeSawOne = await waitFor("the bridge's footer reporting one client", T.clients, () =>
+    lastStatus(c).includes("1 client connected"),
+  );
+  closeStream(streamC);
+  const zeroAfter = await waitFor("health reporting zero clients again", T.clients, () => {
+    const health = live.health;
+    return health === null ? false : health.clients === 0;
+  });
+  const footerCleared = await waitFor("the footer dropping the client segment", T.clients, () => {
+    const footer = lastStatus(c);
+    return footer.includes("url:") && !footer.includes("client connected");
+  });
+  check(
+    "11-clients-push-reaches-the-bridge-and-returns-to-zero",
+    zeroBefore === true &&
+      oneClient === true &&
+      bridgeSawOne === true &&
+      zeroAfter === true &&
+      footerCleared === true,
+    `hub clients 1 then 0; bridge footer ${JSON.stringify(lastStatus(c))}`,
+  );
+
+  // --- §11.12: kill the api-hub; a bridge respawns it and re-registers ---
+  const notifiedBefore = c.notifies.length;
+  const listeningBefore = logLines("run").filter((line) =>
+    line.startsWith("api-hub listening on "),
+  ).length;
+  const hubPid = hub.pid;
+  hub.kill("SIGKILL");
+  const reListened = await waitFor("a respawned api-hub logging that it listens", T.respawn, () => {
+    const lines = logLines("run").filter((line) => line.startsWith("api-hub listening on "));
+    return lines.length > listeningBefore ? lines : false;
+  });
+  const reRegistered = await waitFor(
+    "the bridge re-registered on the respawned hub",
+    T.respawn,
+    () => {
+      const harness = findHarness(live.harnesses, c);
+      return harness === undefined ? false : harness;
+    },
+  );
+  const errorToasts = c.notifies
+    .slice(notifiedBefore)
+    .filter((note) => note.notifyType === "error");
+  check(
+    "12-a-bridge-respawns-the-hub-and-re-registers-with-no-error-toast",
+    reListened.length === listeningBefore + 1 &&
+      reRegistered.id === c.harnessId &&
+      errorToasts.length === 0,
+    `hub pid ${String(hubPid)} killed; the log gained exactly one listening line; ${reRegistered.id} is published again; ${String(c.notifies.slice(notifiedBefore).length)} toasts from the surviving bridge, ${String(errorToasts.length)} of them errors`,
+  );
+
+  // --- §11.13: stop every bridge; the hub exits on its grace window ---
+  const cPid = c.proc.pid;
+  c.proc.kill("SIGKILL");
+  const bridgesGone = await waitFor(
+    "every bridge to disconnect",
+    T.kill,
+    () => live.health === null || live.health.bridges === 0,
+  );
+  const hubExited = await waitForAsync("the hub to exit on its grace window", T.grace, () =>
+    portStateOf(host),
+  );
+  check(
+    "13-grace-exit-at-zero-bridges",
+    bridgesGone !== undefined && hubExited === "free",
+    `pid ${String(cPid)} killed; no bridges left; the scratch port is bindable again, so the hub is gone`,
+  );
+
+  // --- §11.14: the port is occupied with no bridges alive; the reason reaches the log ---
+  const holder = createServer();
+  // The driver's own discovery poller keeps asking this port for the whole run, and
+  // from leg 13 on nothing but this holder answers. `net.Server#close` reports only
+  // after every accepted connection is closed, so a holder that quietly accepts the
+  // poller can never be closed: every accepted socket is destroyed the moment it
+  // lands, which keeps the port held while leaving the holder closable.
+  holder.on("connection", (socket) => {
+    socket.destroy();
+  });
+  const held = await new Promise((resolve) => {
+    holder.once("error", (error) => resolve(String(error.code ?? "unknown")));
+    holder.listen(PORT, host, () => resolve("holding"));
+  });
+  check(
+    "14-port-occupied-by-an-foreign-listener",
+    held === "holding",
+    `port ${String(PORT)}: ${held}`,
+  );
+  const rival = startHub("occ", host);
+  const rivalExit = await waitFor("the rival hub to exit", T.refusal, () => {
+    const exits = rival.exits;
+    return exits.length > 0 ? exits[0] : false;
+  });
+  const refusal = logLines("occ").find((line) => line.startsWith("api-hub failed — "));
+  check(
+    "14-port-occupation-reports-its-reason-from-the-log",
+    rivalExit.code === 1 && refusal !== undefined && refusal.includes("EADDRINUSE"),
+    `exit code ${String(rivalExit.code)}; log line ${JSON.stringify(refusal)}`,
+  );
+  // Every wait here is bounded, this one included: a holder that never answers its
+  // close is a hang, and a hang is the failure this driver must never have (§11).
+  const released = await Promise.race([
+    new Promise((resolve) => holder.close(() => resolve("released"))),
+    sleep(8_000).then(() => "close-never-answered"),
+  ]);
+  if (released !== "released") failLoudly(`the port holder would not close (${released})`);
+
+  // --- §11.15: a wedged harness answers a forwarded request as 504 timeout ---
+  startHub("final", host);
+  const wedgedListening = await waitFor("the last hub logging that it listens", T.hubStart, () => {
+    const line = logLines("final").find((candidate) =>
+      candidate.startsWith("api-hub listening on "),
+    );
+    return line === undefined ? false : line;
+  });
+  ok("15-last-hub-started", wedgedListening);
+  const d = startChild("d", host, "final", []);
+  const dHarness = await waitFor("the fourth harness registering", T.register, () => {
+    const harness = findHarness(live.harnesses, d);
+    return harness === undefined ? false : harness;
+  });
+  d.harnessId = dHarness.id;
+  ok("15-fourth-harness-bridged", `id ${dHarness.id}`);
+  const liveHistory = await get(host, `/api/harness/${dHarness.id}/history`, T.http);
+  check(
+    "15-forwarded-request-answers-before-the-sigstop",
+    liveHistory.status === 200 && Array.isArray(liveHistory.json?.turns),
+    `GET history -> ${String(liveHistory.status)} ${JSON.stringify(liveHistory.json)}`,
+  );
+  const dPid = d.proc.pid;
+  let stopped = false;
+  try {
+    process.kill(dPid, "SIGSTOP");
+    stopped = true;
+    const wedged = await get(host, `/api/harness/${dHarness.id}/history`, T.timeout504).catch(
+      (error) => ({
+        status: 0,
+        json: null,
+        text: String(error.code ?? error.message),
+      }),
+    );
+    check(
+      "15-a-suspended-harness-answers-504-timeout",
+      wedged.status === 504 && wedged.json?.code === "timeout",
+      `SIGSTOP on pid ${String(dPid)}; GET history -> ${String(wedged.status)} ${JSON.stringify(wedged.json)} ${wedged.text ?? ""}`,
+    );
+  } finally {
+    if (stopped) process.kill(dPid, "SIGCONT");
+  }
+  const recovered = await get(host, `/api/harness/${dHarness.id}/history`, T.http).catch(
+    (error) => ({
+      status: 0,
+      text: String(error.code ?? error.message),
+    }),
+  );
+  check(
+    "15-sigcont-brings-the-harness-back",
+    recovered.status === 200,
+    `SIGCONT on pid ${String(dPid)}; GET history -> ${String(recovered.status)}`,
+  );
+};
+
+/** A capped tail of a long list, with the whole count: a failure report stays readable. */
+const tail = (list, n = 40) =>
+  `${String(list.length)} [${JSON.stringify(list.slice(-n))}${list.length > n ? ", tail only" : ""}]`;
+
+/**
+ * What a failed run reported: every hub log tail and, for every bridged child,
+ * its desk toasts, its stderr tail, its last footer and its RPC line census. A
+ * failure that prints nothing is a failure nobody can read (§11: fail loudly).
+ */
+const dumpDiagnostics = () => {
+  for (const { base, label } of report.hubs) {
+    log(`diag hub ${label}: ${tail(logLines(base), 6)}`);
+  }
+  for (const child of report.children) {
+    log(
+      `diag pi/${child.name}: harness ${String(child.harnessId)} rpc lines ${tail(child.lines)} pi events ${tail(child.events.map((event) => event.type))}`,
+    );
+    log(
+      `diag pi/${child.name}: footer ${JSON.stringify(lastStatus(child))} ui requests ${tail(
+        child.uiRequests.map((request) => request.method),
+        8,
+      )} toasts ${tail(
+        child.notifies.map((note) => `[${String(note.notifyType)}] ${note.message}`),
+        8,
+      )}`,
+    );
+    log(
+      `diag pi/${child.name}: stderr ${tail(
+        child.errors.map((text) => text.slice(0, 200)),
+        4,
+      )}`,
+    );
+  }
+};
+
+/**
+ * The gate. `run` asserts, `main` tears down: every process this script started is
+ * killed on every exit path, including a thrown assertion, and the scratch tree is
+ * emptied when the run passed. Nothing this run created survives it (§11, brief C5).
+ * Both outcomes end this process by name — `exit 1` on a failure, `exit 0` on the
+ * PASS line — so the driver never sits on an open handle waiting to be killed.
+ */
+const main = async () => {
+  const startedAt = Date.now();
+  runStartedAt = startedAt;
+  // The log opens fresh: `.e2e-latest.log` always holds the newest run, and it holds
+  // it before the scratch tree is created, so a failure in `makeTree()` is readable.
+  writeFileSync(LOG_PATH, `pi-to-go e2e run started ${new Date(startedAt).toISOString()}\n`);
+  let failure = null;
+  try {
+    await run();
+  } catch (error) {
+    failure = error instanceof Error ? error : new Error(String(error));
+  }
+  poller.stop = true;
+  if (failure !== null) dumpDiagnostics();
+  killStarted();
+  // Long enough for any respawn a bridge already armed to appear and bind, so the
+  // sweep meets it while the scratch tree — the sweep's only evidence of ownership —
+  // is still on disk.
+  await sleep(2_500);
+  await sweepStaleHubs();
+  await sleep(500);
+  const survivors = started.filter(
+    ({ proc }) => proc.exitCode === null && proc.exitSignal === null,
+  );
+  const alive = survivors.filter(({ proc }) => {
+    try {
+      process.kill(proc.pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  log(`cleanup: ${String(started.length)} processes started, ${String(alive.length)} still alive`);
+  for (const { proc, label } of survivors) {
+    log(
+      `cleanup: ${label} pid ${String(proc.pid)} state ${JSON.stringify([proc.exitCode, proc.exitSignal])}`,
+    );
+  }
+  if (failure !== null) {
+    err(`run failed after ${String(passed)} assertions: ${failure.message}`);
+    err(`scratch tree kept for inspection: ${SCRATCH}`);
+    err(`run log: ${LOG_PATH}`);
+    // Fail fast and self-owned: cleanup ran and the log is flushed, so this process
+    // leaves on its own. `exitCode` alone is not an exit — a child's stdio pipe, an
+    // open SSE body or a registered signal handler keeps the event loop alive, and
+    // the run then hangs until an external `timeout` kills it.
+    process.exit(1);
+  }
+  if (!SCRATCH.endsWith(".pi-to-go-e2e"))
+    failLoudly(`refusing to remove ${SCRATCH}: not the scratch tree`);
+  rmSync(SCRATCH, { recursive: true, force: true });
+  log(`cleanup: scratch tree emptied (${SCRATCH} present: ${String(existsSync(SCRATCH))})`);
+  // Last look: a hub spawned by a bridge is detached, so it can appear after the first
+  // sweep. The tree is gone now, so ownership is no longer provable by cwd — this pass
+  // reports what it finds and kills only what it can still prove belongs to this run.
+  await sleep(1_000);
+  await sweepStaleHubs();
+  const seconds = ((Date.now() - startedAt) / 1_000).toFixed(1);
+  log(`PASS ${String(passed)} assertions in ${seconds} seconds`);
+  // Same reason as the failure path: a PASS that leaves the process alive is a hung run.
+  process.exit(0);
+};
+
+main().catch((error) => {
+  err(`run aborted: ${String(error && error.stack ? error.stack : error)}`);
+  err(`run log: ${LOG_PATH}`);
+  process.exit(1);
+});
+
+// A `timeout` kill is an exit path too (§11): a SIGTERM landing mid-run tears the
+// tree down here, so a run that ran out of wall clock never leaves a child alive.
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    err(`run aborted by ${signal} after ${String(passed)} assertions`);
+    poller.stop = true;
+    dumpDiagnostics();
+    killStarted();
+    void sweepStaleHubs().then(() => {
+      process.exitCode = 2;
+      process.exit(2);
+    });
+  });
+}

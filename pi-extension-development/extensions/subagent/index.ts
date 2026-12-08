@@ -6,8 +6,8 @@
  * delegate; reads stay local. Not for pi-durable-style background jobs.
  */
 
-import { Type } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import type { SubagentDeps } from "./deps.ts";
 import { defaultDeps } from "./deps.ts";
 import { runSubagent, type RunResult } from "./runner.ts";

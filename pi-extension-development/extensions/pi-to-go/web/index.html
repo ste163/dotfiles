@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pi-to-go</title>
+  </head>
+  <body>
+    <h1>pi-to-go</h1>
+    <p>
+      <button id="refresh" type="button">Refresh harnesses</button>
+      <span id="status">no harness selected</span>
+    </p>
+    <ul id="harnesses"></ul>
+    <h2>selected harness</h2>
+    <pre id="selected">-</pre>
+    <h2>history</h2>
+    <pre id="history">-</pre>
+    <h2>stream</h2>
+    <form id="composer">
+      <input id="message" type="text" size="48" placeholder="one short sentence" />
+      <button id="send" type="submit">Send</button>
+      <button id="abort" type="button">Abort</button>
+    </form>
+    <pre id="stream">-</pre>
+    <script>
+      // pi-to-go.md §3: the page is a proof of the backend, not a product. No CSS, no
+      // framework, no build step, no external asset: one file, plain DOM calls, served
+      // same-origin by the api-hub. Same-origin is also the whole security story (§7):
+      // the browser sets `Origin` on its own, and the POST bodies declare
+      // `Content-Type: application/json`, which is the guard the hub checks.
+      "use strict";
+
+      var KEEPALIVE_MS = 15000;
+      // §3 Recovery: a half-open TCP connection fires no EventSource error, so the
+      // client closes and reopens the stream when it has heard nothing for three
+      // keepalive intervals. The multiplier and the comparison live here, in the
+      // client, and they are compared on `visibilitychange`, not on a live timer,
+      // because background tabs throttle timers.
+      var WATCHDOG_MULTIPLIER = 3;
+
+      var elements = {
+        status: document.getElementById("status"),
+        harnesses: document.getElementById("harnesses"),
+        selected: document.getElementById("selected"),
+        history: document.getElementById("history"),
+        stream: document.getElementById("stream"),
+        message: document.getElementById("message"),
+      };
+
+      // Selection is a click on a row that assigns the id to a variable and opens that
+      // stream: no navigation, no query string (§3).
+      var harnessId = null;
+      var source = null;
+      var lastFrameAt = 0;
+
+      function show(element, value) {
+        element.textContent = JSON.stringify(value, null, 2);
+      }
+
+      function say(text) {
+        elements.status.textContent = text;
+      }
+
+      function appendFrame(frame) {
+        elements.stream.textContent += frame + "\n";
+      }
+
+      // §7: the hub accepts only `Content-Type: application/json` POSTs, and the browser
+      // supplies `Origin` itself on a same-origin fetch.
+      function post(path, body) {
+        return fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        })
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            say(path + " -> " + JSON.stringify(answer));
+            return answer;
+          })
+          .catch(function (error) {
+            say(path + " failed: " + String(error));
+          });
+      }
+
+      function closeStream() {
+        if (source !== null) {
+          source.close();
+          source = null;
+        }
+      }
+
+      function openStream(id) {
+        closeStream();
+        elements.stream.textContent = "-";
+        lastFrameAt = Date.now();
+        source = new EventSource("/api/harness/" + id + "/stream");
+        source.onmessage = function (event) {
+          lastFrameAt = Date.now();
+          appendFrame(event.data);
+        };
+        source.onerror = function () {
+          say("stream closed for " + id + ": refresh the page to resync (§3)");
+        };
+      }
+
+      function selectHarness(id) {
+        harnessId = id;
+        say("selected " + id);
+        // Client sequence §3: read history once, then open the stream.
+        fetch("/api/harness/" + id + "/history")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            show(elements.history, answer);
+            openStream(id);
+          })
+          .catch(function (error) {
+            say("history failed: " + String(error));
+          });
+        listHarnesses(id);
+      }
+
+      function rowFor(harness) {
+        var row = document.createElement("li");
+        row.textContent =
+          harness.id +
+          "  " +
+          harness.cwd +
+          "  idle=" +
+          String(harness.idle) +
+          " pending=" +
+          String(harness.pending) +
+          " blocked=" +
+          String(harness.blocked);
+        row.addEventListener("click", function () {
+          selectHarness(harness.id);
+        });
+        return row;
+      }
+
+      function listHarnesses(selected) {
+        fetch("/api/harnesses")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            elements.harnesses.textContent = "";
+            for (var index = 0; index < answer.harnesses.length; index += 1) {
+              var harness = answer.harnesses[index];
+              elements.harnesses.appendChild(rowFor(harness));
+              if (harness.id === selected) show(elements.selected, harness);
+            }
+          })
+          .catch(function (error) {
+            say("harness list failed: " + String(error));
+          });
+      }
+
+      document.getElementById("refresh").addEventListener("click", function () {
+        listHarnesses(harnessId);
+      });
+
+      document.getElementById("send").addEventListener("click", function (event) {
+        event.preventDefault();
+        if (harnessId === null) {
+          say("pick a harness row first");
+          return;
+        }
+        var text = elements.message.value;
+        elements.message.value = "";
+        post("/api/harness/" + harnessId + "/chat", { type: "auto", message: text });
+      });
+
+      document.getElementById("abort").addEventListener("click", function () {
+        if (harnessId === null) {
+          say("pick a harness row first");
+          return;
+        }
+        post("/api/harness/" + harnessId + "/abort", {});
+      });
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState !== "visible" || harnessId === null) return;
+        var silence = Date.now() - lastFrameAt;
+        if (silence > WATCHDOG_MULTIPLIER * KEEPALIVE_MS) {
+          say("no frame for " + String(silence) + "ms: reopening the stream (§3)");
+          openStream(harnessId);
+        }
+      });
+
+      listHarnesses();
+    </script>
+  </body>
+</html>

@@ -38,7 +38,7 @@ const createFakePi = (): FakePi => {
     },
     exec(command, args, options) {
       execCalls.push({ command, args, options });
-      return Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false });
+      return Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false, truncated: false });
     },
     sendMessage(message, options) {
       sentMessages.push({ message, options });
@@ -57,7 +57,9 @@ const createFakeDeps = (config: string | null, results: ExecResult[] = []): Fake
     readFile: () => config,
     exec: async (command, args, options) => {
       execCalls.push({ command, args, options });
-      return results.shift() ?? { stdout: "", stderr: "", code: 0, killed: false };
+      return (
+        results.shift() ?? { stdout: "", stderr: "", code: 0, killed: false, truncated: false }
+      );
     },
   };
 };
@@ -134,8 +136,20 @@ const callHandler = async (
   return runFrom(0);
 };
 
-const ok = (stdout = ""): ExecResult => ({ stdout, stderr: "", code: 0, killed: false });
-const failed = (stdout = "boom"): ExecResult => ({ stdout, stderr: "", code: 1, killed: false });
+const ok = (stdout = ""): ExecResult => ({
+  stdout,
+  stderr: "",
+  code: 0,
+  killed: false,
+  truncated: false,
+});
+const failed = (stdout = "boom"): ExecResult => ({
+  stdout,
+  stderr: "",
+  code: 1,
+  killed: false,
+  truncated: false,
+});
 
 const FULL_CONFIG = JSON.stringify({
   tool_call: { command: "sh scripts/hooks/pre-tool.sh", tools: ["bash"] },
@@ -454,7 +468,7 @@ test("blocks with a generic reason when the hook fails silently", async () => {
 test("blocks with the stderr output when the hook fails on stderr", async () => {
   const pi = createFakePi();
   const deps = createFakeDeps(FULL_CONFIG, [
-    { stdout: "", stderr: "requires macOS", code: 1, killed: false },
+    { stdout: "", stderr: "requires macOS", code: 1, killed: false, truncated: false },
   ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx } = createFakeCtx();
@@ -468,7 +482,9 @@ test("blocks with the stderr output when the hook fails on stderr", async () => 
 
 test("blocks the tool call when the hook is killed", async () => {
   const pi = createFakePi();
-  const deps = createFakeDeps(FULL_CONFIG, [{ stdout: "", stderr: "", code: 0, killed: true }]);
+  const deps = createFakeDeps(FULL_CONFIG, [
+    { stdout: "", stderr: "", code: 0, killed: true, truncated: false },
+  ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx } = createFakeCtx();
   const result = (await callHandler(pi, "tool_call", bashCall("bun run build"), ctx)) as {
@@ -688,7 +704,9 @@ test("shows a failed status when the hook exits non-zero", async () => {
 
 test("shows a failed status when the hook is killed", async () => {
   const pi = createFakePi();
-  const deps = createFakeDeps(STATUS_CONFIG, [{ stdout: "", stderr: "", code: 0, killed: true }]);
+  const deps = createFakeDeps(STATUS_CONFIG, [
+    { stdout: "", stderr: "", code: 0, killed: true, truncated: false },
+  ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx, widgets } = createFakeCtx();
   await callHandler(pi, "session_start", {}, ctx);
@@ -865,7 +883,7 @@ test("notifies a bare failure message when the hook fails silently", async () =>
 test("notifies the stderr output when the hook fails on stderr", async () => {
   const pi = createFakePi();
   const deps = createFakeDeps(SETTLED_ONLY_CONFIG, [
-    { stdout: "", stderr: "typecheck failed", code: 1, killed: false },
+    { stdout: "", stderr: "typecheck failed", code: 1, killed: false, truncated: false },
   ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx, notifications } = createFakeCtx();
@@ -878,7 +896,7 @@ test("notifies the stderr output when the hook fails on stderr", async () => {
 test("combines stdout and stderr in failure notifications", async () => {
   const pi = createFakePi();
   const deps = createFakeDeps(SETTLED_ONLY_CONFIG, [
-    { stdout: "out", stderr: "err", code: 1, killed: false },
+    { stdout: "out", stderr: "err", code: 1, killed: false, truncated: false },
   ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx, notifications } = createFakeCtx();
@@ -917,7 +935,7 @@ test("caps the steered failure tail at 10,000 characters", async () => {
 test("notifies stderr output when the hook succeeds with warnings", async () => {
   const pi = createFakePi();
   const deps = createFakeDeps(SETTLED_ONLY_CONFIG, [
-    { stdout: "", stderr: "warning: deprecated", code: 0, killed: false },
+    { stdout: "", stderr: "warning: deprecated", code: 0, killed: false, truncated: false },
   ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx, notifications } = createFakeCtx();
@@ -930,7 +948,7 @@ test("notifies stderr output when the hook succeeds with warnings", async () => 
 test("notifies a timeout when the hook is killed", async () => {
   const pi = createFakePi();
   const deps = createFakeDeps(SETTLED_ONLY_CONFIG, [
-    { stdout: "", stderr: "", code: 0, killed: true },
+    { stdout: "", stderr: "", code: 0, killed: true, truncated: false },
   ]);
   createHooksExtension(pi as unknown as Pi, deps);
   const { ctx, notifications } = createFakeCtx();
