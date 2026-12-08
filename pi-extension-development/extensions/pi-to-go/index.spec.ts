@@ -151,12 +151,14 @@ const fakeSocket = (): FakeSocket => {
   let connect: (() => void) | null = null;
   let close: (() => void) | null = null;
   const socket: BridgeSocket = {
-    // `false`: the verdict the bridge's `drain` is told. It preserves this fake's
-    // existing flow exactly — the queue hands the socket one line and then waits
-    // for a `drain` event a launcher spec never fires (§5).
+    // `true`: the socket's write verdict for a launcher spec. A wiring spec watches
+    // the bridge channel, so its socket accepts what it is handed and the queue
+    // drains in the register-first, queue-behind order `bridge.ts` writes (§3, §5).
+    // No `drain` event is fired: an accepting socket never stalls, so every line a
+    // spec expects reaches the fake in the order the bridge queued it.
     write: (chunk) => {
       writes.push(chunk);
-      return false;
+      return true;
     },
     onDrain: () => {},
     onData: (listener) => {

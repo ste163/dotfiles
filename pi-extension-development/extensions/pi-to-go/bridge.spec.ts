@@ -113,6 +113,8 @@ interface FakeSocket {
   fireError(): void;
   /** The socket's buffer emptied: `write` accepts `accepts` lines again (§5). */
   fireDrain(): void;
+  /** Open a stalled window: every `write` answers `false` until the next `fireDrain` (§5). */
+  stall(): void;
 }
 
 /**
@@ -129,9 +131,12 @@ const fakeSocket = (accepts = Number.POSITIVE_INFINITY): FakeSocket => {
   const error: ((err: Error) => void)[] = [];
   const drain: (() => void)[] = [];
   let accepted = 0;
+  /** The spec's own stalled window: refused writes count for nothing, as Node's do. */
+  let stalled = false;
   const socket: BridgeSocket = {
     write: (chunk) => {
       writes.push(chunk);
+      if (stalled) return false;
       accepted += 1;
       return accepted <= accepts;
     },
@@ -176,7 +181,11 @@ const fakeSocket = (accepts = Number.POSITIVE_INFINITY): FakeSocket => {
     },
     fireDrain: () => {
       accepted = 0;
+      stalled = false;
       for (const listener of drain) listener();
+    },
+    stall: () => {
+      stalled = true;
     },
   };
 };
@@ -641,6 +650,71 @@ test("the drain listener resumes the queue in order to empty, and writes resume 
   assert.equal(bridge.queued, 0);
 });
 
+test("a register the socket refuses goes back to the front of the queue, ahead of every later line (§3, §5)", () => {
+  const { bridge, h5 } = setup({ sseQueueFrames: 10 });
+  bridge.connect();
+  // The socket is already past its high-water mark when `connect` lands, so the
+  // register write is the refused one (§5).
+  h5.sockets[0]?.stall();
+  h5.sockets[0]?.fireConnect();
+  assert.equal(
+    bridge.registered,
+    false,
+    "the refused write delivered no register: registered reflects delivery, not intent (§3)",
+  );
+  assert.equal(rawWrites(h5).length, 1, "the refused register is the socket's one write");
+  assert.equal(bridge.queued, 1, "the refused register re-queues at the front of the queue (§3)");
+  bridge.sendFrame({ type: "delta", at: 1, text: "one" });
+  bridge.sendFrame({ type: "delta", at: 2, text: "two" });
+  assert.equal(bridge.queued, 3, "register stays ahead of the two frames that followed it");
+  h5.sockets[0]?.fireDrain();
+  assert.deepEqual(
+    written(h5).map((line) => line.type),
+    ["register", "register", "delta", "delta"],
+    "the hub is handed register again before any other line on the connection",
+  );
+  assert.equal(bridge.queued, 0, "the backlog goes out behind it once the socket accepts");
+  assert.equal(bridge.registered, true, "the accepted resume delivered the register (§3)");
+});
+
+test("a reconnect behind a stalled backlog re-registers ahead of it on the new socket (§3, §6)", () => {
+  const { bridge, h5 } = setup({ sseQueueFrames: 10, retryMs: 2000 });
+  bridge.connect();
+  h5.sockets[0]?.fireConnect();
+  h5.sockets[0]?.stall();
+  bridge.sendFrame({ type: "delta", at: 1, text: "one" });
+  bridge.sendFrame({ type: "delta", at: 2, text: "two" });
+  assert.equal(bridge.queued, 1, "the frame past the stall point waits for the drain");
+  h5.sockets[0]?.fireClose();
+  h5.timers[0]?.fire();
+  assert.equal(h5.connects.length, 2, "the retry tick re-dials after an api-hub restart");
+  h5.sockets[1]?.stall();
+  h5.sockets[1]?.fireConnect();
+  assert.equal(
+    bridge.registered,
+    false,
+    "the refused re-register is not delivered on the new connection yet (§3)",
+  );
+  assert.equal(
+    rawWrites(h5, 1).length,
+    1,
+    "the refused re-register is the new socket's only write",
+  );
+  assert.equal(
+    bridge.queued,
+    2,
+    "the re-register heads the queue with the old backlog behind it (§3)",
+  );
+  h5.sockets[1]?.fireDrain();
+  assert.deepEqual(
+    written(h5, 1).map((line) => line.type),
+    ["register", "register", "delta"],
+    "on the new connection the hub sees register before the backlog it inherited",
+  );
+  assert.equal(bridge.queued, 0);
+  assert.equal(bridge.registered, true, "the accepted resume delivers the re-register (§3)");
+});
+
 test("a state frame carries the live harness read and the drop count (§3, §6)", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
@@ -706,6 +780,65 @@ test("a socket error reconnects on the same retry tick, once (§2)", () => {
   assert.equal(h5.timers.length, 1, "no pile of retry timers for one connection");
   h5.timers[0]?.fire();
   assert.equal(h5.connects.length, 2);
+});
+
+test("a reconnect destroys the socket it replaces before dialing a new one (§2, §6)", () => {
+  const { bridge, h5 } = setup({ retryMs: 2000 });
+  bridge.connect();
+  h5.sockets[0]?.fireConnect();
+  assert.deepEqual(
+    rawWrites(h5).filter((chunk) => chunk === "destroy"),
+    [],
+    "a current socket is not destroyed while it is live",
+  );
+  h5.sockets[0]?.fireClose();
+  h5.timers[0]?.fire();
+  assert.equal(h5.connects.length, 2, "the retry tick dials a new socket");
+  assert.deepEqual(
+    rawWrites(h5).filter((chunk) => chunk === "destroy"),
+    ["destroy"],
+    "the socket it replaces is destroyed on the new dial (§2)",
+  );
+  h5.sockets[1]?.fireConnect();
+  assert.equal(bridge.registered, true, "the new connection re-registers");
+});
+
+test("a stale socket's close and error never mark a live connection disconnected, arm a retry, or dial a third socket (§2, §6)", () => {
+  const { bridge, h5 } = setup({ retryMs: 2000 });
+  bridge.connect();
+  h5.sockets[0]?.fireConnect();
+  assert.equal(bridge.connected, true);
+  assert.equal(bridge.registered, true);
+  h5.sockets[0]?.fireClose();
+  h5.timers[0]?.fire();
+  assert.equal(h5.connects.length, 2, "the retry tick dials the new socket");
+  h5.sockets[1]?.fireConnect();
+  assert.equal(bridge.connected, true, "the new socket is the live connection");
+  assert.equal(bridge.registered, true, "and it is registered");
+  assert.equal(h5.timers.length, 1, "no retry timer beyond the one that re-dialled");
+
+  // The old socket's late close and late error arrive while the new socket is
+  // live: they belong to a connection that is already gone, so they are inert.
+  h5.sockets[0]?.fireClose();
+  assert.equal(
+    bridge.connected,
+    true,
+    "a stale close does not mark the live connection disconnected",
+  );
+  assert.equal(bridge.registered, true, "a stale close does not un-register the live connection");
+  h5.sockets[0]?.fireError();
+  assert.equal(
+    bridge.connected,
+    true,
+    "a stale error does not mark the live connection disconnected",
+  );
+  assert.equal(h5.timers.length, 1, "a stale socket arms no retry");
+  assert.equal(h5.connects.length, 2, "and dials no third socket");
+  assert.deepEqual(
+    rawWrites(h5, 1).filter((chunk) => chunk === "destroy"),
+    [],
+    "the live socket is untouched",
+  );
 });
 
 test("session_shutdown closes the connection, cancels the retry, and kills nothing (§2, §6)", () => {

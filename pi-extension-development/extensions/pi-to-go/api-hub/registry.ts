@@ -7,7 +7,10 @@
  * is not published to `/api/harnesses` until its `register` frame has been
  * processed, and `register` carries the first harness object, so a published row
  * is never empty (§3). Prune happens on socket close, so a dead harness is
- * simply absent — there is no 503 path.
+ * simply absent — there is no 503 path. A close only removes the row its own
+ * socket owns: when the id has since re-registered on another socket, the closing
+ * socket owns nothing, so it unpublishes nothing and reports nothing gone and a
+ * stale socket can never close a live harness's streams (§5).
  *
  * Registration is refused when the reported protocol does not match, and the
  * refusal is logged: the handshake fails closed (§5). `{ type: "clients", count }`
@@ -143,6 +146,9 @@ export function createRegistry(options: RegistryOptions): Registry {
       return;
     }
     const existing = bySocket.get(socket);
+    // The row this id had before: a re-registration after an api-hub restart
+    // arrives on a new socket, and its client streams stay open across it (§2).
+    const previous = rows.get(line.id);
     const row: BridgeRow = {
       id: line.id,
       pid: line.pid,
@@ -152,10 +158,15 @@ export function createRegistry(options: RegistryOptions): Registry {
       harness: line.harness,
       drops: 0,
       // A re-registration after an api-hub restart keeps the streams that are
-      // already open on this socket (§2: a bridge re-registers, clients stay).
-      sinks: existing?.sinks ?? [],
+      // already open on this harness (§2: a bridge re-registers, clients stay).
+      sinks: existing?.sinks ?? previous?.sinks ?? [],
     };
-    if (existing !== undefined && existing.id !== line.id) bySocket.delete(socket);
+    if (previous !== undefined && previous.socket !== socket) {
+      // The id moved to this socket, so the socket it was on owns nothing: its
+      // `bySocket` entry goes now, which is what makes its late close inert.
+      // Leaving it mapped is what let a dead socket unpublish the live row (§5).
+      bySocket.delete(previous.socket);
+    }
     rows.set(row.id, row);
     bySocket.set(socket, row);
     const welcome: HubToBridge = {
@@ -269,6 +280,17 @@ export function createRegistry(options: RegistryOptions): Registry {
     const row = bySocket.get(socket);
     if (row === undefined) return [];
     bySocket.delete(socket);
+    if (row.socket !== socket) {
+      // The row this socket was last told about has since moved to the socket that
+      // registered this id — the live one. Its streams are live, so a closing
+      // socket that owns nothing unpublishes nothing and reports nothing gone:
+      // the row, its client streams and the harness's requests stay as they are.
+      options.log(
+        `bridge socket closed: harness ${row.id} is published on another socket ` +
+          `— row left published`,
+      );
+      return [];
+    }
     rows.delete(row.id);
     row.sinks.length = 0;
     options.onBridgeGone(row.id);

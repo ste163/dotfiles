@@ -6,7 +6,10 @@
  * `GET /api/harness/<id>/history`, `GET /api/harness/<id>/stream`,
  * `POST /api/harness/<id>/chat`, `POST /api/harness/<id>/abort`. An unknown
  * harness id is 404 with the standard `{ ok: false, code, error }` body, and
- * anything that is not a route is 404 text.
+ * anything that is not a route is 404 text. `history` is the only route a GET
+ * forwards to a bridge: `chat` and `abort` are POST routes, so a GET on them is
+ * not a route and answers 404 text with nothing forwarded (§3 "anything else is
+ * 404 text").
  *
  * Requests that forward to a bridge are correlated by the bridge they were
  * forwarded to plus their `reqId`, and bounded by `requestTimeoutMs`: no reply
@@ -25,10 +28,15 @@
  * application/json`, `message` a string, `type` absent (defaults to `auto`) or
  * one of the three accepted values, and an `Origin` that is absent or one of the
  * hub's own origins — and a failure is `invalid_command` with a 400 that never
- * reaches a bridge (§5, §7).
+ * reaches a bridge (§5, §7). The size guard comes with them: a body past
+ * `MAX_BODY_BYTES` is never accumulated, the request is destroyed and the answer is
+ * `invalid_command` at 413, also never forwarded (§7).
  *
  * Per-client SSE writers hold a bounded queue of `sseQueueFrames`, drop the
- * oldest frame when it overflows, say nothing about it, and count it. `/api/health`
+ * oldest frame when it overflows, say nothing about it, and count it. A writer
+ * stops handing frames to the socket the moment `write` answers false and resumes
+ * on the response's own `drain` event, so a client that recovers keeps receiving
+ * frames instead of sitting on a stream that stopped for good (§5). `/api/health`
  * reports one `drops` number: this SSE counter plus the sum of the counts the
  * connected bridges carry in their `state` lines (§5). The keepalive ticker here
  * is the hub's single source; a bridge-sent keepalive is not in the bridge->hub
@@ -94,6 +102,15 @@ const JSON_HEADERS: Readonly<Record<string, string>> = {
 const TEXT_PLAIN: Readonly<Record<string, string>> = {
   "Content-Type": "text/plain; charset=utf-8",
 };
+
+/**
+ * The POST body ceiling, §7's size guard. Past it a body is never accumulated: the
+ * request is destroyed and answered `invalid_command` at this status.
+ */
+export const MAX_BODY_BYTES = 64 * 1024;
+
+/** Status §7 gives the size guard; `invalid_command` keeps its 400 mapping (§3). */
+const PAYLOAD_TOO_LARGE_STATUS = 413;
 
 /** One route of the `/api` surface. */
 type Route =
@@ -185,7 +202,9 @@ export interface HealthShape {
 }
 
 /** Outcome of the POST guards: a validated chat/abort, or the reason it failed. */
-type GuardOutcome = { ok: true; message: string; kind: ChatType } | { ok: false; error: string };
+type GuardOutcome =
+  | { ok: true; message: string; kind: ChatType }
+  | { ok: false; error: string; tooLarge?: boolean };
 
 /** `Content-Type: application/json`, parameters allowed (§7). */
 function isApplicationJson(contentType: string): boolean {
@@ -229,18 +248,35 @@ function turnsOf(data: unknown): Turn[] | null {
   return Array.isArray(turns) ? (turns as Turn[]) : null;
 }
 
-/** A POST body is read whole before its guards run. */
-function readBody(req: HubRequest): Promise<string> {
+/** Outcome of reading a POST body: the whole text, or the body that is too large. */
+type BodyOutcome = { ok: true; text: string } | { ok: false; tooLarge: true };
+
+/**
+ * A POST body is read whole before its guards run, and never past
+ * `MAX_BODY_BYTES`: at the ceiling accumulation stops, the request is destroyed and
+ * the read resolves as too large, so an unbounded body is an allocation the client
+ * can aim at the hub's heap (§7).
+ */
+function readBody(req: HubRequest): Promise<BodyOutcome> {
   return new Promise((resolve) => {
     let text = "";
+    let tooLarge = false;
     req.onData((chunk) => {
+      // Past the ceiling the body is not accumulated any further (§7).
+      if (tooLarge) return;
       text += chunk;
+      if (text.length <= MAX_BODY_BYTES) return;
+      tooLarge = true;
+      text = "";
+      req.destroy();
+      // Resolved here, not on `end`: a destroyed request never fires `end` (§7).
+      resolve({ ok: false, tooLarge: true });
     });
     req.onEnd(() => {
-      resolve(text);
+      resolve(tooLarge ? { ok: false, tooLarge: true } : { ok: true, text });
     });
     req.onError(() => {
-      resolve(text);
+      resolve(tooLarge ? { ok: false, tooLarge: true } : { ok: true, text });
     });
   });
 }
@@ -431,7 +467,16 @@ export function createRouter(options: RouterOptions): Router {
       }
     }
     if (!chatBody) return { ok: true, message: "", kind: DEFAULT_CHAT_TYPE };
-    const text = await readBody(req);
+    const body = await readBody(req);
+    if (!body.ok) {
+      // §7: the size guard's own refusal — destroyed, answered, never forwarded.
+      return {
+        ok: false,
+        error: `body is over ${String(MAX_BODY_BYTES)} bytes`,
+        tooLarge: true,
+      };
+    }
+    const text = body.text;
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -488,6 +533,14 @@ export function createRouter(options: RouterOptions): Router {
     res.onEnd(() => {
       closeStream(stream);
     });
+    // The stalled writer resumes here and nowhere else: `drain` is the response's
+    // own cue that its buffer emptied, so a client that recovers keeps receiving
+    // frames instead of watching a stream that stopped at its first backpressure
+    // event (§5).
+    res.onDrain(() => {
+      stream.inFlight = false;
+      drain(stream);
+    });
   };
 
   const handlePost = async (route: Route, req: HubRequest, res: HubResponse): Promise<void> => {
@@ -501,6 +554,16 @@ export function createRouter(options: RouterOptions): Router {
     }
     const guard = await guards(req, route.kind === "chat");
     if (!guard.ok) {
+      if (guard.tooLarge === true) {
+        // §7: past the ceiling the answer is 413 with the guard's code, and the
+        // body never reaches a bridge.
+        writeJson(res, PAYLOAD_TOO_LARGE_STATUS, {
+          ok: false,
+          code: "invalid_command",
+          error: guard.error,
+        });
+        return;
+      }
       // A guard failure is a 400 that never reaches a bridge (§5).
       writeFailure(res, "invalid_command", guard.error);
       return;
@@ -541,8 +604,14 @@ export function createRouter(options: RouterOptions): Router {
         openStream(route.id, res);
         return;
       }
-      await handleHistory(route.id, res);
-      return;
+      if (route.kind === "history") {
+        // The one route a GET forwards to a bridge (§3).
+        await handleHistory(route.id, res);
+        return;
+      }
+      // §3: `chat` and `abort` are POST routes. A GET on them is not a route, so it
+      // answers 404 text and forwards nothing to a bridge.
+      writeText404(res);
     }
     if (req.method === "POST") {
       const route = apiRoute(path);

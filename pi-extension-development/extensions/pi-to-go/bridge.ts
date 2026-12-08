@@ -14,6 +14,13 @@
  *   goes through that queue, and the queue is written until the socket's `write`
  *   answers `false`; nothing more is written until the socket's `drain` event
  *   says its buffer emptied (§5).
+ * - put `register` first on every connection: it is the control line the hub
+ *   requires before it accepts any other line from a socket, so it is written
+ *   straight to the live socket at connect, and a write the socket refuses is
+ *   re-queued at the front so it is the first line out when the socket accepts
+ *   again — the backlog never overtakes it (§3). `registered` reports delivery:
+ *   it is true once a socket has accepted the register write, and a refused write
+ *   leaves it false until the resumed write is accepted (§3).
  * - answer every forwarded request with a `reply` that echoes the `reqId` the hub
  *   forwarded, on the same connection the request arrived on (C2.2's correlation
  *   contract: the hub keys correlation by bridge id plus `reqId`);
@@ -23,7 +30,10 @@
  * - `abort` through the injected ctx handle's `abort()`, and `history` from
  *   `view.buildTurns` over the injected entries (§3, §6);
  * - reconnect on the retry tick, and on shutdown close the connection and never
- *   kill the api-hub (§2).
+ *   kill the api-hub (§2). A dial destroys the socket it replaces, and every
+ *   handler ignores a socket the bridge no longer holds, so a stale socket's late
+ *   close or error never marks the live connection disconnected, arms a retry, or
+ *   dials a third socket (§2, §6).
  *
  * The bridge never sends `keepalive` (§3): that tag is api-hub-generated, and
  * `sendFrame` drops it. The bridge never invents a protocol code: `bridge_error`
@@ -91,6 +101,14 @@ export function deliverAsFor(kind: ChatType): DeliverAs {
 /** `reqId` carried on `register`; the hub never forwards a request with this id. */
 export const REGISTER_REQ_ID = "register";
 
+/**
+ * The queue's prefix of the register line, so the queue can tell when a register
+ * it was holding has been accepted: that is the point `registered` reports (§3).
+ * `JSON.stringify` emits the register object's keys in this order, so the line
+ * this file writes always starts with it.
+ */
+const REGISTER_LINE_PREFIX = '{"type":"register"';
+
 /** The addresses the hub reported in `welcome`, rendered as §2 renders them. */
 export interface BridgeAddresses {
   /** `host:port` of the address the hub actually bound. */
@@ -143,7 +161,7 @@ export interface Bridge {
   /** Lines waiting for a live socket. */
   readonly queued: number;
   readonly connected: boolean;
-  /** True once `register` has been written on the current connection (§3). */
+  /** True once a socket has accepted the `register` write on the current connection (§3). */
   readonly registered: boolean;
   /** Per-harness client count the hub pushed (§6). */
   readonly clients: number;
@@ -215,26 +233,50 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
         inFlight = true;
         return;
       }
+      if (line.startsWith(REGISTER_LINE_PREFIX)) {
+        // A register the queue was holding has just been accepted: the harness is
+        // published from this point, and not before (§3).
+        registered = true;
+      }
     }
   };
 
   const register = (): void => {
     const first: Harness = options.harness;
-    // Register heads the queue: the hub ignores every line from a socket it has
-    // not registered, so the backlog goes out behind it, never ahead of it (§3).
-    queue.unshift(
-      `${JSON.stringify({
-        type: "register",
-        id: options.id,
-        pid: options.pid,
-        cwd: first.cwd,
-        protocol: config.protocol,
-        harness: first,
-        reqId: REGISTER_REQ_ID,
-      })}\n`,
-    );
-    drain();
+    const line = `${JSON.stringify({
+      type: "register",
+      id: options.id,
+      pid: options.pid,
+      cwd: first.cwd,
+      protocol: config.protocol,
+      harness: first,
+      reqId: REGISTER_REQ_ID,
+    })}\n`;
+    const sock = socket;
+    if (sock === null || !connected) {
+      // Not dialled: the line waits at the front of the queue for the connect (§3).
+      // Nothing has been handed to a socket, so the harness is not registered.
+      queue.unshift(line);
+      return;
+    }
+    // Register is the control line the hub requires before it accepts any other
+    // line from a socket, so on a fresh connection it goes straight to the socket
+    // and never behind a backlog. A write the socket refuses comes back to the
+    // front of the queue, so the first line the hub is handed once the socket
+    // accepts is register again, with the backlog behind it (§3).
+    if (!sock.write(line)) {
+      // Past the high-water mark: the verdict says stop writing, the register line
+      // re-queues at the front, and the socket's `drain` resumes the queue (§5).
+      // The socket refused the write, so the register is not delivered and
+      // `registered` stays false until the resumed write is accepted (§3).
+      inFlight = true;
+      queue.unshift(line);
+      drain();
+      return;
+    }
+    // The socket accepted the register write: that is what `registered` reports (§3).
     registered = true;
+    drain();
   };
 
   const replyOk = (reqId: string, data: unknown): void => {
@@ -340,8 +382,10 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
   };
 
   const attach = (sock: BridgeSocket): void => {
+    /** A news event from a socket the bridge no longer holds belongs to a dead connection (§2). */
+    const current = (): boolean => sock === socket;
     sock.onConnect(() => {
-      if (closed) return;
+      if (closed || !current()) return;
       connected = true;
       // A fresh socket has a fresh buffer (§5).
       inFlight = false;
@@ -350,10 +394,12 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
     // The socket's own cue that its buffer emptied: the queue resumes here and
     // nowhere else (§5).
     sock.onDrain(() => {
+      if (!current()) return;
       inFlight = false;
       drain();
     });
     sock.onData((chunk: Buffer) => {
+      if (!current()) return;
       fragment += chunk.toString("utf8");
       const lines = fragment.split("\n");
       fragment = lines.pop() ?? "";
@@ -363,8 +409,17 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
         if (message !== null) handleLine(message);
       }
     });
-    sock.onClose(reconnect);
-    sock.onError(reconnect);
+    // A stale socket's close or error is news about a connection that is already
+    // gone: it never marks the live connection disconnected, never arms a retry,
+    // and never dials a third socket (§2, §6).
+    sock.onClose(() => {
+      if (!current()) return;
+      reconnect();
+    });
+    sock.onError(() => {
+      if (!current()) return;
+      reconnect();
+    });
   };
 
   const reconnect = (): void => {
@@ -386,6 +441,10 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
       registered = false;
       inFlight = false;
       fragment = "";
+      // The socket this dial replaces is destroyed before the new one is opened, so
+      // it can never deliver a late close or error the bridge would act on (§2).
+      const previous = socket;
+      if (previous !== null) previous.destroy();
       socket = deps.connectSocket(config.socketPath);
       attach(socket);
     },

@@ -99,6 +99,8 @@ function testResponse(): TestResponse {
       }
     },
     onEnd: () => {},
+    // The seam-shape binding the SSE writer uses (§5); the static handler never streams.
+    onDrain: () => {},
   };
   return res;
 }

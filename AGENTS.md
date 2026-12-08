@@ -78,6 +78,10 @@ iterations use `Promise.all`; dependent ones use recursion. Do not disable
 `index.ts`), never in a separate test tree.
 - Bug fixes are TDD: write the regression test first and watch it fail on the
 current code, then apply the fix.
+- For every lifecycle event a module handles (connect, close, error, timeout,
+drain), write one spec where it arrives late or after replacement. Stale
+handles must prove they are inert; tests that only exercise the happy
+ordering prove nothing.
 
 ## Dev projects
 

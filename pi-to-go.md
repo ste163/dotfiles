@@ -497,8 +497,11 @@ high-water mark and Node buffers the rest. The bridge caps its outbound queue an
 drops oldest frames with a counter, so a stalled hub costs frames, never memory.
 The api-hub to client SSE path is the second drop point. Drops from both are
 counted, and `/api/health` reports one `drops` number: the hub's SSE counter plus
-the sum of the counts the bridges carry in their `state` messages. The affected
-client eventually shows stale or partial content until it refreshes.
+the sum of the counts the bridges carry in their `state` messages. The hub's SSE
+writer stops handing frames to the socket the moment `write()` returns false, and
+resumes on the response's `drain` event, so a client that recovers keeps receiving
+frames. The affected client eventually shows stale or partial content until it
+refreshes.
 
 ## 6. Bridge design
 
@@ -639,6 +642,9 @@ stale footer never survives.
   authentication it would let any page in any browser on the LAN steer the harness.
 - POST bodies must be `Content-Type: application/json`; anything else is 400. With
   CORS off, a cross-origin JSON POST triggers a preflight that fails.
+- A POST body over 64 KiB is never accumulated: the read stops at the ceiling, the
+  request is destroyed, and the answer is 413 `invalid_command`, which reaches no
+  bridge. A body with no ceiling is an allocation the client aims at the hub's heap.
 - Origin check on POST as defence in depth: a request whose `Origin` is absent is
   accepted, and any present `Origin` that is not one of the hub's own origins is
   rejected. `advertiseHost:port` and `bindAddress:port` are both its own origins,
@@ -950,6 +956,18 @@ else in M2 runs if that fails.
     surviving hub is unaffected and the bridge connects to it. It bites when two
     harnesses start together. Evidence: `pi-to-go-briefs/NOTES.md` C5 and C5.4,
     and the e2e leg `14-port-occupation-reports-its-reason-from-the-log`.
+16. A live launcher keeps the hub outliving its grace window. The grace exit is
+    armed when the bridge count reaches zero, and §5 cancels it on any incoming
+    bridge connection. The launcher's connect-probe is such a connection: it is
+    accepted on the unix socket, cancels the pending exit, and closes without ever
+    sending `register`, so it never re-arms the window. The hub therefore exits on
+    its grace window only when nothing is probing it, and outlives the window for as
+    long as a launcher is alive to probe — which means for as long as a bridge
+    harness is running, the case where an exit is not wanted anyway. Accepted
+    behaviour, recorded so it is never mistaken for a leak. Evidence: `attach` in
+    `api-hub/registry.ts` calls `onConnection` for every accepted socket, and the
+    e2e leg `13-grace-exit-at-zero-bridges` arms and lands the exit with every
+    bridge stopped and no launcher probing.
 
 ## 14. MVP backlog
 
@@ -1208,11 +1226,11 @@ switch: last bridge gone, api-hub exits.
 ```text
   SHARED BY API-HUB + BRIDGE   BRIDGE ONLY        API-HUB ONLY
   --------------------------   -----------        ---------------------
-  wire.ts    protocol          pi.ts     pi types api-hub/index.ts    start()
+  wire.ts    protocol          pi.ts     pi types api-hub/index.ts    entry
   config.ts  defaults, paths,  deps.ts   inject- api-hub/registry.ts table
              argv, api-hub     index.ts  start() api-hub/router.ts   routes,
              path resolver     bridge.ts socket                      SSE queue,
-                               spawn.ts  probe,                      grace
+                               spawn.ts  probe,                      grace, start()
                                          spawn,     api-hub/static.ts   files
                                          backoff
                                state.ts  harness   web/index.html      page

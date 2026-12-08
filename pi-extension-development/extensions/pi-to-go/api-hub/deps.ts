@@ -126,12 +126,15 @@ export interface HubRequest {
   onData(listener: (chunk: string) => void): void;
   onEnd(listener: () => void): void;
   onError(listener: (error: Error) => void): void;
+  /** Stop reading and drop the request: what the POST body ceiling does (§7). */
+  destroy(): void;
 }
 
 /**
  * One response as the router writes it. `write` reports backpressure the way
- * `http.ServerResponse.write` does, which is what the bounded SSE queue reads;
- * `flushHeaders` is the explicit header flush before the first SSE frame (§3).
+ * `http.ServerResponse.write` does, which is what the bounded SSE queue reads; the
+ * matching `onDrain` is the cue that the buffer emptied and writing may resume
+ * (§5); `flushHeaders` is the explicit header flush before the first SSE frame (§3).
  */
 export interface HubResponse {
   writeHead(status: number, headers: Record<string, string>): void;
@@ -139,6 +142,8 @@ export interface HubResponse {
   write(chunk: string | Uint8Array): boolean;
   end(chunk?: string | Uint8Array): void;
   onEnd(listener: () => void): void;
+  /** Bind the response's `drain` event: the cue that a stalled write resumes (§5). */
+  onDrain(listener: () => void): void;
 }
 
 /** Handler the HTTP server is built with. */
@@ -226,6 +231,9 @@ function wrapRequest(req: IncomingMessage): HubRequest {
     onError: (listener) => {
       req.on("error", listener);
     },
+    destroy: () => {
+      req.destroy();
+    },
   };
 }
 
@@ -243,6 +251,9 @@ function wrapResponse(res: ServerResponse): HubResponse {
     },
     onEnd: (listener) => {
       res.on("close", listener);
+    },
+    onDrain: (listener) => {
+      res.on("drain", listener);
     },
   };
 }

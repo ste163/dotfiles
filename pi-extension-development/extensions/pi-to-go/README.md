@@ -90,7 +90,8 @@ failure                            { ok: false, code, error }
 | `bridge_error`    | 502    | a bridge answered `ok: false`, or answered with a payload that cannot be used                   |
 | `timeout`         | 504    | a bridge that did not answer within `requestTimeoutMs`                                          |
 
-`busy` is never emitted by this project.
+`busy` is never emitted by this project. `invalid_command` answers 400, except
+the size guard: a body past the 64 KiB ceiling answers 413 with the same code.
 
 `{ ok: true }` on `chat` is a handoff and nothing more. It means the text was
 handed to pi, not that it was delivered and not that a turn ran: delivery has
@@ -117,6 +118,9 @@ checks only what it must.
 - `Origin`: a request with no `Origin` is accepted, and any `Origin` that is not
   one of the hub's own origins (`advertiseHost:port` and `bindAddress:port`) is
   rejected. There are no CORS headers at all, on purpose.
+- Size: a body over 64 KiB is never accumulated. The read stops at the ceiling, the
+  request is destroyed, and the answer is 413 `invalid_command`. Nothing is
+  forwarded, and an unbounded body never becomes an allocation in the hub's heap.
 
 The harness lookup runs before these guards, so an unknown id answers `404`
 before a body is ever examined. The guards are CSRF defence in depth (§7), not
@@ -344,6 +348,21 @@ with `SIGSTOP`) answers forwarded requests with `504` after `requestTimeoutMs`:
 curl -s -w '\n%{http_code}\n' http://192.168.4.49:45199/api/harness/f7bbfe/history
 {"ok":false,"code":"timeout","error":"the harness did not answer"}
 504
+```
+
+Past the 64 KiB body ceiling the hub stops reading, destroys the request and
+answers the size guard's `invalid_command` at 413, with nothing forwarded (the
+harness lookup runs first, so `<id>` must be a known harness for the guard to be
+reached):
+
+```sh
+curl -s -w '\n%{http_code}\n' -X POST \
+  -H 'Content-Type: application/json' \
+  -H 'Origin: http://192.168.4.49:45199' \
+  --data-binary @over-64k.json \
+  http://192.168.4.49:45199/api/harness/f7bbfe/chat
+{"ok":false,"code":"invalid_command","error":"body is over 65536 bytes"}
+413
 ```
 
 To run the hub against scratch paths instead of `~/.pi-to-go/`:

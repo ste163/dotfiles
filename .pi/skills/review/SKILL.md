@@ -46,6 +46,29 @@ proves nothing; only the boundary disproves.
 - Trace each mechanism end to end: event to frame to render, spawn to bind to race.
 - Never stop at "the API exists". Existence is a premise, not a conclusion.
 
+## Code invariants
+
+Sweep every code diff against these four properties. They catch defect types,
+not instances — apply them to any code, never name a specific bug.
+
+- Entry needs an exit: every state set must have the transition that clears
+  it, wired to the event that unblocks it. Search each `= true` for its
+  `= false`; a one-way door is a trap.
+- Stale must be inert: a callback bound to a resource instance must not affect
+  that resource's successor. A replaced handle's late events must be no-ops on
+  the new state.
+- Mutate by ownership, not by key: when a lookup returns an object and the
+  mutation is on behalf of a specific instance, verify the found object is
+  that instance — or delete by identity, never by a shared key that can be
+  re-bound.
+- The seam must expose every event the consumer branches on: if logic waits
+  on an external event, the injected boundary must declare it. Code that
+  assumes an event the seam does not offer is a trap.
+
+When a finding is a new defect type, record the type, not the instance. The
+list above is the accumulation of types found so far; propose an addition to
+it rather than silently assuming it will be added.
+
 ## Ingredients vs recipe
 
 - A verified fact does not verify the artifact's use of that fact.
@@ -80,7 +103,7 @@ Guidance, not mandate.
 
 - Scan: grounding, blocker sweep, failure conditions on the load-bearing claims.
 - Audit: full protocol — every claim classed, every mechanism walked, internal
-  cross-checks run.
+  cross-checks run, every code diff swept against the code invariants.
 
 ## Anti-patterns
 

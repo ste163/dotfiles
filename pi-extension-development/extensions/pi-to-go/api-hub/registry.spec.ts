@@ -383,6 +383,54 @@ test("re-registration after an api-hub restart keeps the streams already open", 
   assert.deepEqual(frames, [{ type: "delta", at: 6, text: "after re-register" }]);
 });
 
+test("the same id on a second socket re-registers, and the old socket's late close leaves the live row published", () => {
+  const watch = spy();
+  const registryUnderTest = registry(watch);
+  const stale = testSocket();
+  registryUnderTest.attach(stale);
+  stale.emit(`${registerLine()}\n`);
+  const frames: Frame[] = [];
+  registryUnderTest.subscribe(harness.id, framesInto(frames));
+  assert.equal(registryUnderTest.clients(), 1);
+
+  // The hub restarts under a bridge: the same id arrives on a second socket, and
+  // the streams already open on this harness stay open (§2: a bridge re-registers,
+  // clients stay), so the live socket answers for the id.
+  const live = testSocket();
+  registryUnderTest.attach(live);
+  live.emit(`${registerLine()}\n`);
+  assert.equal(registryUnderTest.bridges(), 1, "one row per harness id");
+  assert.equal(registryUnderTest.socketFor(harness.id), live, "the live socket answers for the id");
+  assert.equal(registryUnderTest.clients(), 1, "the re-register keeps the stream subscribed");
+  live.emit(`${JSON.stringify({ type: "delta", at: 7, text: "on the live socket" })}\n`);
+  assert.deepEqual(
+    frames.at(-1),
+    { type: "delta", at: 7, text: "on the live socket" },
+    "the stream fans out on the live socket",
+  );
+
+  // The old socket's close arrives late, after the re-registration. It owns
+  // nothing: the live row stays published, its streams stay open, and the harness
+  // is never reported gone, so the router never closes them (§5).
+  stale.close();
+  assert.equal(registryUnderTest.bridges(), 1, "the live row stays published");
+  assert.deepEqual(watch.gone, [], "a stale socket's close never reports the harness as gone (§5)");
+  assert.equal(registryUnderTest.clients(), 1, "the live row's streams are untouched");
+  assert.equal(
+    watch.logs.length,
+    0,
+    "a socket that owns nothing says nothing about the live harness",
+  );
+  frames.length = 0;
+  live.emit(`${JSON.stringify({ type: "delta", at: 8, text: "still live" })}\n`);
+  assert.deepEqual(frames, [{ type: "delta", at: 8, text: "still live" }], "the streams stay open");
+
+  // The socket that owns the row still prunes it on its own close.
+  live.close();
+  assert.equal(registryUnderTest.bridges(), 0, "the owning socket's close prunes the row");
+  assert.deepEqual(watch.gone, [harness.id]);
+});
+
 test("close detaches every bridge", () => {
   const watch = spy();
   const registryUnderTest = registry(watch);

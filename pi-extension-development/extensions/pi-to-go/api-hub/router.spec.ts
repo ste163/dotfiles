@@ -23,6 +23,7 @@ import { PROTOCOL, type ChatType, type Harness, type HealthResponse } from "../w
 import {
   DEFAULT_CHAT_TYPE,
   FAILURE_STATUS,
+  MAX_BODY_BYTES,
   SSE_HEADERS,
   SOCKET_ALREADY_LIVE,
   createRouter,
@@ -92,11 +93,18 @@ interface TestResponse extends HubResponse {
   bodies: string[];
   ended: number;
   fireEnd: () => void;
+  /** Times `openStream` bound the response's `drain` listener (§5). */
+  drainBindings: number;
+  /** The client's buffer emptied: `write` answers `accepts` times again (§5). */
+  fireDrain: () => void;
+  onDrain(listener: () => void): void;
 }
 
 function testResponse(accepts = Number.POSITIVE_INFINITY): TestResponse {
   const endListeners: (() => void)[] = [];
+  const drainListeners: (() => void)[] = [];
   let written = 0;
+  let accepted = 0;
   const res: TestResponse = {
     status: null,
     headers: null,
@@ -115,8 +123,12 @@ function testResponse(accepts = Number.POSITIVE_INFINITY): TestResponse {
       res.events.push("write");
       res.bodies.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
       written += 1;
-      // A client that stops reading is a `write` that answers false (§5).
-      return written <= accepts;
+      // A client that stops reading is a `write` that answers false (§5): the
+      // first `accepts` writes after each `drain` answer true, the rest false. A
+      // refused write is still handed to the socket's buffer — Node buffers it and
+      // never drops it — so every write records in `bodies`.
+      accepted += 1;
+      return accepted <= accepts;
     },
     end: (chunk) => {
       res.ended += 1;
@@ -131,6 +143,16 @@ function testResponse(accepts = Number.POSITIVE_INFINITY): TestResponse {
     fireEnd: () => {
       for (const listener of endListeners) listener();
     },
+    onDrain: (listener) => {
+      drainListeners.push(listener);
+    },
+    get drainBindings(): number {
+      return drainListeners.length;
+    },
+    fireDrain: () => {
+      accepted = 0;
+      for (const listener of drainListeners) listener();
+    },
   };
   return res;
 }
@@ -139,22 +161,43 @@ interface ReqSpec {
   url: string;
   method?: string | undefined;
   headers?: Record<string, string> | undefined;
-  body?: string | undefined;
+  /** One body string, or the chunks a body arrives in. */
+  body?: string | string[] | undefined;
 }
 
-function testRequest(spec: ReqSpec): HubRequest {
-  return {
+/** A `HubRequest` a spec drives by hand, with its `destroy` count (§7). */
+interface TestRequest extends HubRequest {
+  destroyed: number;
+  destroy(): void;
+}
+
+function testRequest(spec: ReqSpec): TestRequest {
+  const req: TestRequest = {
     method: spec.method ?? "GET",
     url: spec.url,
     headers: spec.headers ?? {},
+    destroyed: 0,
     onData: (listener) => {
-      if (spec.body !== undefined) listener(spec.body);
+      if (spec.body === undefined) return;
+      const chunks = Array.isArray(spec.body) ? spec.body : [spec.body];
+      for (const chunk of chunks) listener(chunk);
     },
     onEnd: (listener) => {
       listener();
     },
     onError: () => {},
+    destroy: () => {
+      req.destroyed += 1;
+    },
   };
+  return req;
+}
+
+/** A chat body of exactly `bytes` bytes (all ASCII, so bytes == characters). */
+function chatBodyOfBytes(bytes: number): string {
+  // `{"type":"auto","message":""}` plus `pad` characters inside the quotes.
+  const shell = JSON.stringify({ type: "auto", message: "" });
+  return JSON.stringify({ type: "auto", message: "x".repeat(bytes - shell.length) });
 }
 
 /** A recorded timer a test fires by hand. */
@@ -385,14 +428,21 @@ interface WireLine {
   kind?: string;
   count?: number;
   at?: number;
+  text?: string;
+  message?: string;
   payload?: unknown;
+}
+
+/** Every `data:` line decoded into a frame. */
+function framesIn(lines: string[]): WireLine[] {
+  return lines
+    .filter((body) => body.startsWith("data: "))
+    .map((body) => JSON.parse(body.slice(6).trim()) as WireLine);
 }
 
 /** Every frame the client's stream received, decoded from its `data:` lines. */
 function framesOf(res: TestResponse): WireLine[] {
-  return res.bodies
-    .filter((body) => body.startsWith("data: "))
-    .map((body) => JSON.parse(body.slice(6).trim()) as WireLine);
+  return framesIn(res.bodies);
 }
 
 /** Lines a bridge was sent, decoded. */
@@ -745,6 +795,79 @@ test("a path that is not a route is 404 text, and so is a non-GET non-POST metho
   assert.equal(method.status, 404);
 });
 
+test("a GET on chat and on abort is 404 text and forwards nothing, while POST and GET history are unchanged (§3)", async () => {
+  const env = hub();
+  const socket = bridge(env);
+  const actions = ["chat", "abort"];
+  const gets = await Promise.all(
+    actions.map(async (action) => {
+      const res = testResponse();
+      // Not awaited to completion: on the 404 path the answer is already written,
+      // and a forwarding path would leave it pending with no reply.
+      void env.router.handle(testRequest({ url: `/api/harness/${harness.id}/${action}` }), res);
+      await flush();
+      return res;
+    }),
+  );
+  for (const res of gets) {
+    assert.equal(res.status, 404);
+    assert.deepEqual(res.headers, { "Content-Type": "text/plain; charset=utf-8" });
+    assert.equal(res.bodies[0], "not found\n");
+  }
+  const forwarded = sentLines(socket).filter(
+    (line) => line.type === "history" || line.type === "chat" || line.type === "abort",
+  );
+  assert.deepEqual(forwarded, [], "no GET reached a bridge (§3: chat and abort are POST-only)");
+
+  const chat = await answered(
+    env,
+    {
+      url: `/api/harness/${harness.id}/chat`,
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ message: "text" }),
+    },
+    socket,
+  );
+  assert.equal(chat.status, 200);
+  assert.deepEqual(JSON.parse(chat.bodies[0] ?? ""), { ok: true });
+  const chatLine = sentLines(socket).at(-1);
+  assert.deepEqual(
+    chatLine,
+    { type: "chat", reqId: chatLine?.reqId ?? "", kind: "auto", message: "text" },
+    "POST chat forwards exactly as before",
+  );
+
+  const abort = await answered(
+    env,
+    {
+      url: `/api/harness/${harness.id}/abort`,
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: "{}",
+    },
+    socket,
+  );
+  assert.equal(abort.status, 200);
+  assert.deepEqual(JSON.parse(abort.bodies[0] ?? ""), { ok: true });
+  const abortLine = sentLines(socket).at(-1);
+  assert.deepEqual(
+    abortLine,
+    { type: "abort", reqId: abortLine?.reqId ?? "" },
+    "POST abort forwards exactly as before",
+  );
+
+  const history = await answered(env, { url: `/api/harness/${harness.id}/history` }, socket);
+  assert.equal(history.status, 200);
+  assert.deepEqual(JSON.parse(history.bodies[0] ?? ""), { protocol: PROTOCOL, turns: [turn] });
+  const historyLine = sentLines(socket).at(-1);
+  assert.deepEqual(
+    historyLine,
+    { type: "history", reqId: historyLine?.reqId ?? "" },
+    "GET history is the one GET that forwards a bridge request",
+  );
+});
+
 test("GET / serves index.html with no-store, and /web/* serves under the prefix", async () => {
   const env = hub();
   const index = testResponse();
@@ -1042,6 +1165,104 @@ test("requests are correlated by distinct reqIds, each answered by its own reply
 
 // --- POST guards ------------------------------------------------------------
 
+test("a POST body past the ceiling is destroyed and answered 413 invalid_command, and reaches no bridge (§7)", async () => {
+  const env = hub();
+  const socket = bridge(env);
+  const before = socket.written.length;
+  // A valid chat body, 70 KiB of it, arriving in two chunks: the ceiling bites
+  // mid-body, before the body is ever parsed (§7).
+  const body = chatBodyOfBytes(70 * 1024);
+  const mid = Math.floor(body.length / 2);
+  const req = testRequest({
+    url: "/api/harness/a1b2c3/chat",
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: [body.slice(0, mid), body.slice(mid)],
+  });
+  const res = testResponse();
+  const handled = env.router.handle(req, res);
+  await flush();
+  // A hub that accepted the body would have forwarded it: answer it, so the
+  // request settles in both the refused and the accepted case.
+  if (socket.written.length > before) socket.emit(replyLine(lastReqId(socket)));
+  await handled;
+  assert.equal(res.status, 413, "a body past the ceiling is 413 (§7)");
+  const answer = JSON.parse(res.bodies.join("")) as { code?: string; error?: string };
+  assert.equal(answer.code, "invalid_command", "the §7 guard shape: invalid_command in a 413");
+  assert.equal(String(answer.error).includes("65536"), true, "the answer names the ceiling");
+  assert.equal(req.destroyed, 1, "the request is destroyed at the ceiling (§7)");
+  assert.deepEqual(sentLines(socket).slice(before), [], "nothing was forwarded to a bridge (§5)");
+});
+
+test("a POST body under the ceiling is read and forwarded unchanged, and the request is never destroyed (§7)", async () => {
+  const env = hub();
+  const socket = bridge(env);
+  const message = "x".repeat(40 * 1024);
+  const req = testRequest({
+    url: "/api/harness/a1b2c3/chat",
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ type: "auto", message }),
+  });
+  const res = testResponse();
+  const handled = env.router.handle(req, res);
+  await flush();
+  socket.emit(replyLine(lastReqId(socket)));
+  await handled;
+  assert.equal(res.status, 200, "a body under the ceiling is answered as today");
+  assert.deepEqual(JSON.parse(res.bodies.join("")), { ok: true });
+  assert.equal(req.destroyed, 0, "a body under the ceiling is never destroyed");
+  const chat = sentLines(socket).find((line) => line.type === "chat");
+  assert.equal(chat?.kind, "auto", "the delivery kind is forwarded as today");
+  assert.equal(chat?.message, message, "the whole message reaches the bridge unchanged");
+});
+
+test("the POST body ceiling is 64 KiB, enforced at the byte: exactly the ceiling passes, one byte past is 413 (§7)", async () => {
+  assert.equal(MAX_BODY_BYTES, 64 * 1024, "the §7 ceiling is 64 KiB");
+
+  // Exactly the ceiling: read, guarded, forwarded like any other body.
+  const at = hub();
+  const socketAt = bridge(at);
+  const beforeAt = socketAt.written.length;
+  const bodyAt = chatBodyOfBytes(MAX_BODY_BYTES);
+  assert.equal(bodyAt.length, MAX_BODY_BYTES, "the body is exactly the ceiling");
+  const resAt = testResponse();
+  const handledAt = at.router.handle(
+    testRequest({
+      url: "/api/harness/a1b2c3/chat",
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: bodyAt,
+    }),
+    resAt,
+  );
+  await flush();
+  socketAt.emit(replyLine(lastReqId(socketAt)));
+  await handledAt;
+  assert.equal(resAt.status, 200, "a body at the ceiling is accepted");
+  assert.deepEqual(JSON.parse(resAt.bodies.join("")), { ok: true });
+  assert.equal(sentLines(socketAt).slice(beforeAt).length, 1, "and forwarded to the bridge");
+
+  // One byte past it: destroyed, 413, forwarded to no bridge.
+  const over = hub();
+  const socketOver = bridge(over);
+  const beforeOver = socketOver.written.length;
+  const reqOver = testRequest({
+    url: "/api/harness/a1b2c3/chat",
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: chatBodyOfBytes(MAX_BODY_BYTES + 1),
+  });
+  const resOver = testResponse();
+  const handledOver = over.router.handle(reqOver, resOver);
+  await flush();
+  if (socketOver.written.length > beforeOver) socketOver.emit(replyLine(lastReqId(socketOver)));
+  await handledOver;
+  assert.equal(resOver.status, 413, "one byte past the ceiling is 413 (§7)");
+  assert.equal(reqOver.destroyed, 1, "and the request is destroyed");
+  assert.deepEqual(sentLines(socketOver).slice(beforeOver), [], "and forwarded to no bridge");
+});
+
 test("a POST that is not application/json is 400 invalid_command and never reaches a bridge", async () => {
   const env = hub();
   const socket = bridge(env);
@@ -1246,6 +1467,69 @@ test("the SSE queue drops the oldest frame, says nothing, and counts it", async 
     false,
   );
   assert.equal(res.bodies.at(-1)?.includes("one"), true);
+});
+
+test("a stalled stream resumes on the response's drain and delivers what it queued, in order (§5)", async () => {
+  const env = hub({ sseQueueFrames: 4 });
+  const socket = bridge(env, { harness: { ...harness, idle: false } });
+  // The client accepts one frame and stops draining: every write after it answers
+  // `false`, the way `http.ServerResponse#write` does past the high-water mark.
+  const res = testResponse(1);
+  await env.router.handle(testRequest({ url: "/api/harness/a1b2c3/stream" }), res);
+  const deltas = (): string[] =>
+    framesOf(res)
+      .filter((frame) => frame.type === "delta")
+      .map((frame) => String(frame.text ?? ""));
+  const writes = (): number => res.events.filter((event) => event === "write").length;
+  const emit = (index: number): void => {
+    socket.emit(`${JSON.stringify({ type: "delta", at: index, text: String(index) })}\n`);
+  };
+
+  assert.deepEqual(
+    framesOf(res).map((frame) => frame.type),
+    ["state"],
+    "the opening frame is accepted",
+  );
+  assert.equal(res.drainBindings, 1, "the stream binds the response's drain event (§5)");
+
+  // The writer stops handing frames to the socket the moment `write` says false,
+  // and the bounded queue absorbs the rest (§5).
+  emit(1);
+  assert.equal(writes(), 2, "the accepted opening frame, then the refused delta write");
+  for (let index = 2; index <= 6; index += 1) emit(index);
+  assert.equal(writes(), 2, "nothing more is handed to the socket while it is stalled");
+  assert.deepEqual(deltas(), ["1"], "only the one frame the stalled socket was handed");
+  assert.equal(env.router.drops(), 1, "the queue is held at the cap and the overflow counts");
+
+  // The client recovers: the response's `drain` is the hub's cue that writing may
+  // resume. Each resume hands one accepted frame and the one that answers false,
+  // so the frames queued during the stall go out in order and the queue empties (§5).
+  res.fireDrain();
+  assert.deepEqual(
+    deltas(),
+    ["1", "3", "4"],
+    "the resume hands the queue over in order: the oldest frame queued during the stall goes first",
+  );
+  assert.equal(writes(), 4, "one accepted frame, then the next write answers false again");
+  res.fireDrain();
+  assert.deepEqual(
+    deltas(),
+    ["1", "3", "4", "5", "6"],
+    "the frames queued during the stall are delivered after it, in order, and the queue empties",
+  );
+  assert.equal(writes(), 6, "the stalled stream is writing again");
+  assert.equal(env.router.drops(), 1, "a stall costs frames only past the cap");
+  assert.equal(
+    env.router.streams(),
+    1,
+    "the stream is alive: a recovered client keeps receiving frames",
+  );
+
+  // A frame arriving after the resume keeps flowing, so the stream is not a
+  // one-shot: the writer is un-stalled, not closed.
+  emit(7);
+  res.fireDrain();
+  assert.deepEqual(deltas().at(-1), "7", "writing continues after the resume");
 });
 
 test("the hub's single ticker writes keepalive to every live stream and re-arms itself", async () => {
