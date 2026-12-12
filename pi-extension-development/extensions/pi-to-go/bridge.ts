@@ -118,7 +118,7 @@ const REGISTER_LINE_PREFIX = '{"type":"register"';
 export interface BridgeAddresses {
   /** `host:port` of the address the hub actually bound. */
   readonly bindAddress: string;
-  /** The advertised `.local` name the hub publishes — the primary address. */
+  /** The advertised address the hub publishes — what a client dials. */
   readonly advertisedName: string;
   /** The URL the owner bookmarks: the advertised name, never a local guess. */
   readonly url: string;

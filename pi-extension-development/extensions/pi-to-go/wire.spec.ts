@@ -314,7 +314,7 @@ test("hub->bridge lines: welcome, history, chat, abort, clients", () => {
     type: "welcome",
     protocol: PROTOCOL,
     bindAddress: "192.0.2.5",
-    advertisedName: "desk-1.local",
+    advertisedName: "192.0.2.10",
   };
   const history: HistoryRequest = { type: "history", reqId: "h1" };
   const chat: ChatMessage = { type: "chat", kind: "steer", reqId: "c1", message: "steer text" };
@@ -375,7 +375,7 @@ test("request and reply bodies use the  shapes", () => {
     protocol: PROTOCOL,
     uptime: 12,
     bindAddress: "192.0.2.5",
-    advertisedName: "desk-1.local",
+    advertisedName: "192.0.2.10",
     bridges: 2,
     clients: 1,
     drops: 0,

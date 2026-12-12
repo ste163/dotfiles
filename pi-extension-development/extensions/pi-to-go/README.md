@@ -17,12 +17,12 @@ session. All five keys are required:
   "socket": "/absolute/path/to/runtime/hub.sock",
   "log": "/absolute/path/to/runtime/hub.log",
   "bind": "192.0.2.10",
-  "advertise": "desk-1.local"
+  "advertise": "192.0.2.10"
 }
 ```
 
-`bind` is an interface address, never `0.0.0.0`. `advertise` is the name the page
-links to. There are no defaults and no environment variables: a missing or
+`bind` is an interface address, never `0.0.0.0`, and `advertise` is the address
+clients dial — both are addresses, so nothing has to resolve for a phone to reach the hub. There are no defaults and no environment variables: a missing or
 invalid file leaves the bridge inactive and exits the hub with the reason.
 
 Then run `pi`. The extension starts the hub if none is listening and registers

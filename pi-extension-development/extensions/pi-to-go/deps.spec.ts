@@ -192,7 +192,7 @@ const CONFIG_TEXT = JSON.stringify({
   socket: "/repo/runtime/hub.sock",
   log: "/repo/runtime/hub.log",
   bind: "192.0.2.10",
-  advertise: "desk.local",
+  advertise: "192.0.2.10",
 });
 
 test("defaultDeps constructs every seam: ten functions and the host record, no I/O", () => {
@@ -202,7 +202,7 @@ test("defaultDeps constructs every seam: ten functions and the host record, no I
   }
   assert.equal(typeof deps.host, "object", "host");
   const notify: Notify = deps.notify;
-  assert.equal(notify("pi-to-go ready at http://desk.local:4599", "info"), undefined);
+  assert.equal(notify("pi-to-go ready at http://192.0.2.10:4599", "info"), undefined);
 });
 
 test("spawn seam is called with argv and detached ignore stdio", () => {
@@ -235,7 +235,7 @@ test("probe, lookup, mkdir and readFile seams are injected and observed", async 
   const deps = fakeDeps(log);
   const [probe, address, , text] = await Promise.all([
     deps.probeSocket("/scratch/api-hub.sock"),
-    deps.lookup("desk-1.local"),
+    deps.lookup("192.0.2.10"),
     deps.mkdir("/repo/runtime", STATE_DIR_MODE),
     deps.readFile("/repo/runtime/hub.log"),
   ]);
@@ -243,7 +243,7 @@ test("probe, lookup, mkdir and readFile seams are injected and observed", async 
   assert.deepEqual(address, { address: "127.0.0.1", family: 4 });
   assert.equal(text, "api-hub failed: EADDRINUSE\n");
   assert.deepEqual(log.probe, ["/scratch/api-hub.sock"]);
-  assert.deepEqual(log.lookup, ["desk-1.local"]);
+  assert.deepEqual(log.lookup, ["192.0.2.10"]);
   assert.deepEqual(log.mkdir, [{ path: "/repo/runtime", mode: 0o700 }]);
   assert.deepEqual(log.readFile, ["/repo/runtime/hub.log"]);
 });
@@ -302,10 +302,10 @@ test("the write seam reports the socket's backpressure verdict; onDrain binds it
 test("notify seam records message and level; now seam is the injected clock", () => {
   const log = emptyLog();
   const deps = fakeDeps(log);
-  deps.notify("pi-to-go ready at http://desk.local:4599");
+  deps.notify("pi-to-go ready at http://192.0.2.10:4599");
   deps.notify("pi-to-go: api-hub failed — EADDRINUSE", "error");
   assert.deepEqual(log.notify, [
-    { message: "pi-to-go ready at http://desk.local:4599", level: undefined },
+    { message: "pi-to-go ready at http://192.0.2.10:4599", level: undefined },
     { message: "pi-to-go: api-hub failed — EADDRINUSE", level: "error" },
   ]);
   assert.deepEqual(

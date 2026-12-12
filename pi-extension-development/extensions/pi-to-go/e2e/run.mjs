@@ -15,7 +15,7 @@
  * the extension's `runtime/` and nothing touches a live hub. The scratch port is asserted free
  * before anything binds it. Children run with `--mode rpc`, `--session-dir` and
  * `--agent-dir` inside the scratch tree, a scratch `models.json` built from the
- * env-supplied provider base URL and model id (an address, never a `.local` name —
+ * env-supplied provider base URL and model id (an address, never a hostname —
  * limit 13),
  * `--no-extensions` so only what the run needs loads, and `-e` pointing at this
  * extension (plus the dialog fixture where the blocked leg needs it).
@@ -156,7 +156,7 @@ const PROTO_PORT = 45197;
  */
 const PROTOCOL_TAG = "2";
 /** The mixed-case advertised name the origin leg puts in play. */
-const MIXED_CASE_HOST = "Box-1.Local";
+const MIXED_CASE_HOST = "Box-1.Example";
 /** The plan's default port, asserted distinct from the scratch port. */
 const DEFAULT_PORT = 4599;
 
@@ -436,7 +436,7 @@ const makeTree = () => {
     mkdirSync(scratchPath(dir), { recursive: true, mode: 0o700 });
   }
   // The scratch provider block, built from the env-supplied provider: the base URL
-  // address, never a `.local` name, and a `"apiKey": "local"` dummy matching the shape
+  // address, never a hostname, and a `"apiKey": "local"` dummy matching the shape
   // of a real local provider file. No secret of any kind is written here.
   writeFileSync(
     scratchPath("agent", "models.json"),
@@ -486,7 +486,7 @@ const legConfig = (base, host, over = {}) => ({
   socket: scratchPath(base, "api-hub.sock"),
   log: scratchPath(base, "logs", "api-hub.log"),
   bind: host,
-  // The address, not the `.local` name: an mDNS lookup costs seconds here.
+  // The address, not a hostname: nothing has to resolve for the driver to reach it.
   // `over.advertiseHost` is the only place a *name* enters the driver, and the origin
   // leg is exactly why: an IPv4 literal has no case, so a case-folded origin guard is
   // invisible while every advertised host is an address.
@@ -1299,7 +1299,7 @@ const run = async () => {
       exactlyOnce(strip.working) &&
       exactlyOnce(strip.queued) &&
       exactlyOnce(strip.blocked) &&
-      exactlyOnce(strip.url) &&
+      strip.url === 0 &&
       exactlyOnce(strip.clients) &&
       strip.headerPresent === false,
     `strip ${JSON.stringify(strip.text)}: ${stripCounts}; separate second panel present: ${String(strip.headerPresent)}`,
@@ -2027,11 +2027,11 @@ const run = async () => {
     absentVerdict === GUARD_PASS,
     `no Origin header -> ${absentVerdict}`,
   );
-  const foreignVerdict = await originChat(`http://Elsewhere.Local:${String(ORIGIN_PORT)}`);
+  const foreignVerdict = await originChat(`http://203.0.113.9:${String(ORIGIN_PORT)}`);
   check(
     "16-foreign-origin-is-rejected",
     foreignVerdict === GUARD_REFUSAL,
-    `Origin http://Elsewhere.Local:${String(ORIGIN_PORT)} -> ${foreignVerdict}`,
+    `Origin http://203.0.113.9:${String(ORIGIN_PORT)} -> ${foreignVerdict}`,
   );
   // The leg's harness socket goes last: while it is open the hub has a bridge, so no
   // grace exit is armed by it, and the driver kills the hub itself in cleanup.

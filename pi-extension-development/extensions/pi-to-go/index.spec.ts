@@ -60,7 +60,7 @@ const config: PiToGoConfig = {
   socketPath: "/repo/runtime/hub.sock",
   logPath: "/repo/runtime/hub.log",
   bindHost: "192.0.2.10",
-  advertiseHost: "desk.local",
+  advertiseHost: "192.0.2.10",
   protocol: "2",
   ...TUNING,
 };
@@ -71,7 +71,7 @@ const CONFIG_TEXT = JSON.stringify({
   socket: "/repo/runtime/hub.sock",
   log: "/repo/runtime/hub.log",
   bind: "192.0.2.10",
-  advertise: "desk.local",
+  advertise: "192.0.2.10",
 });
 
 const SOCKET = config.socketPath;
@@ -149,7 +149,6 @@ interface Recorded {
 interface World {
   probeLive: boolean;
   logText: string;
-  env: Record<string, string | undefined>;
 }
 
 /** A socket that records its writes and lets a spec fire its listeners by hand. */
@@ -401,7 +400,6 @@ interface Options {
   mode?: RunMode;
   hasUI?: boolean;
   probeLive?: boolean;
-  env?: Record<string, string | undefined>;
   logText?: string;
   entries?: SessionEntry[];
   model?: { provider: string; id: string } | undefined;
@@ -465,7 +463,6 @@ const setup = (options: Options = {}): Setup => {
   const world: World = {
     probeLive: options.probeLive ?? true,
     logText: options.logText ?? "",
-    env: options.env ?? {},
   };
   const r = recordDeps(world);
   const { pi, h } = fakePi();
@@ -544,8 +541,10 @@ const connectedHarness = async (options: Options = {}): Promise<Setup> => {
 };
 
 /** A live hub answers `welcome` with the addresses it actually bound. */
+// A different address from the config's, so "the hub wins" is provable: the config
+// says 192.0.2.10 for both, the hub announces 198.51.100.7.
 const WELCOME =
-  '{"type":"welcome","protocol":"1","bindAddress":"192.0.2.10","advertisedName":"desk.local"}';
+  '{"type":"welcome","protocol":"1","bindAddress":"198.51.100.7","advertisedName":"198.51.100.7"}';
 
 // --- Session entries for the history path ---
 
@@ -1192,7 +1191,7 @@ const footer = (overrides: Partial<FooterState> = {}): FooterState => ({
   inactive: false,
   hubFailed: false,
   id: "a3f91c",
-  url: "desk.local:4599",
+  url: "192.0.2.10:4599",
   clients: 0,
   ...overrides,
 });
@@ -1200,21 +1199,21 @@ const footer = (overrides: Partial<FooterState> = {}): FooterState => ({
 test("buildFooterParts renders  ready state with themed segments", () => {
   const parts = buildFooterParts(footer(), theme);
   assert.equal(parts.length, 3);
-  assert.equal(plain(parts), " pi-to-go | id: a3f91c | url: desk.local:4599");
+  assert.equal(plain(parts), " pi-to-go | id: a3f91c | url: 192.0.2.10:4599");
   assert.equal(parts[0], " accent:pi-to-go");
   assert.ok(parts[1]?.includes("dim:|"), "every separator is themed");
   assert.ok(parts[1]?.includes("dim:id:") && parts[1]?.includes("accent:a3f91c"));
-  assert.ok(parts[2]?.includes("dim:url:") && parts[2]?.includes("accent:desk.local:4599"));
+  assert.ok(parts[2]?.includes("dim:url:") && parts[2]?.includes("accent:192.0.2.10:4599"));
 });
 
 test("buildFooterParts renders one and several clients ", () => {
   assert.equal(
     plain(buildFooterParts(footer({ clients: 1 }), theme)),
-    " pi-to-go | id: a3f91c | url: desk.local:4599 | 1 client connected",
+    " pi-to-go | id: a3f91c | url: 192.0.2.10:4599 | 1 client connected",
   );
   assert.equal(
     plain(buildFooterParts(footer({ clients: 3 }), theme)),
-    " pi-to-go | id: a3f91c | url: desk.local:4599 | 3 clients connected",
+    " pi-to-go | id: a3f91c | url: 192.0.2.10:4599 | 3 clients connected",
   );
 });
 
@@ -1230,7 +1229,7 @@ test("api-hub failed drops the id and url segments and renders in error ", () =>
   assert.equal(plain(parts), " pi-to-go | api-hub failed");
   assert.ok(parts[1]?.includes("error:api-hub failed"));
   assert.equal(plain(parts).includes("a3f91c"), false);
-  assert.equal(plain(parts).includes("desk.local"), false);
+  assert.equal(plain(parts).includes("192.0.2.10"), false);
 });
 
 test("the empty state builds nothing, which is what clears the slot ", () => {
@@ -1243,7 +1242,7 @@ test("the wiring writes the footer through ctx.ui.setStatus and refreshes it on 
   assert.equal(s.log.statuses.at(-1)?.key, STATUS_KEY);
   assert.equal(
     strip(s.footerText() ?? ""),
-    ` pi-to-go | id: ${harnessId()} | url: desk.local:4599`,
+    ` pi-to-go | id: ${harnessId()} | url: 192.0.2.10:4599`,
   );
   const writes = s.log.statuses.length;
   s.feed('{"type":"clients","count":2}');
@@ -1251,7 +1250,7 @@ test("the wiring writes the footer through ctx.ui.setStatus and refreshes it on 
   await s.fire("agent_start");
   assert.equal(
     strip(s.footerText() ?? ""),
-    ` pi-to-go | id: ${harnessId()} | url: desk.local:4599 | 2 clients connected`,
+    ` pi-to-go | id: ${harnessId()} | url: 192.0.2.10:4599 | 2 clients connected`,
   );
 });
 
@@ -1303,32 +1302,27 @@ test("without a UI the desk is notified by nothing, and the notify seam still ru
 // --- the hub's addresses beat every local guess ---
 
 test("the hub's welcome addresses beat the local config guesses in the footer", async () => {
-  const s = await connectedHarness({
-    env: { PI_TO_GO_ADVERTISE_HOST: "local-guess.local", PI_TO_GO_BIND_HOST: "10.0.0.9" },
-  });
+  const s = await connectedHarness();
   const before = s.log.statuses.length;
   s.feed(WELCOME);
   await s.fire("agent_start");
   const text = s.footerText() ?? "";
-  assert.equal(text.includes("desk.local:4599"), true);
-  assert.equal(text.includes("local-guess.local"), false);
+  assert.equal(text.includes("198.51.100.7:4599"), true, text);
+  assert.equal(text.includes("192.0.2.10:4599"), false, text);
   assert.equal(s.log.statuses.length, before + 1);
 });
 
 test("the command reports both hub addresses, bridge status, clients and drops ", async () => {
-  const s = await connectedHarness({
-    env: { PI_TO_GO_ADVERTISE_HOST: "local-guess.local" },
-  });
+  const s = await connectedHarness();
   s.feed(WELCOME);
   s.feed('{"type":"clients","count":1}');
   await s.command();
   const reported = (s.log.notifies.at(-1)?.message ?? "").split("\n");
   assert.deepEqual(reported, [
     `pi-to-go ${harnessId()}`,
-    "api-hub 192.0.2.10:4599  (desk.local:4599)",
+    "api-hub 198.51.100.7:4599  (198.51.100.7:4599)",
     "bridge connected, 1 client connected, 0 drops",
   ]);
-  assert.equal(reported[1]?.includes("local-guess.local"), false);
 });
 
 test("the command names the api-hub failure reason and reports a disconnected bridge ", async () => {
@@ -1355,7 +1349,7 @@ test("no welcome yet renders the local config addresses, and drops count in the 
   assert.deepEqual(queued, []);
   await s.command();
   const reported = (s.log.notifies.at(-1)?.message ?? "").split("\n");
-  assert.equal(reported[1], "api-hub 192.0.2.10:4599  (desk.local:4599)");
+  assert.equal(reported[1], "api-hub 192.0.2.10:4599  (192.0.2.10:4599)");
   assert.equal(reported[2], "bridge connected, 0 clients connected, 0 drops");
 });
 

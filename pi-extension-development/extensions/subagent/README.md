@@ -41,8 +41,3 @@ Env-driven, read at load time:
   default `steamdeck.local`. Empty disables the probe.
 - `SUBAGENT_PROBE_PORT` — model host port, default 8080.
 - `SUBAGENT_PROBE_TIMEOUT_MS` — probe budget in ms, default 5000.
-
-## Coverage
-
-100% line/branch/function coverage. The remaining tests were written by the
-delegated agent itself as its first dogfood task.

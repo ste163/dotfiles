@@ -39,7 +39,7 @@ const baseConfig: PiToGoConfig = {
   socketPath: "/repo/runtime/hub.sock",
   logPath: "/repo/runtime/hub.log",
   bindHost: "192.0.2.10",
-  advertiseHost: "desk.local",
+  advertiseHost: "192.0.2.10",
   protocol: "2",
   ...TUNING,
 };
@@ -51,7 +51,7 @@ const COMMAND = "/usr/local/bin/node";
 const ARGV = ["--experimental-strip-types", "/repo/dotfiles/extensions/pi-to-go/api-hub/index.ts"];
 
 /** The ready toast, spelled out so a change in the launcher's text is a red spec. */
-const READY = "pi-to-go ready at http://desk.local:4599";
+const READY = "pi-to-go ready at http://192.0.2.10:4599";
 
 /** `deps.ts`'s seam set: the whole surface the bridge may reach through. */
 const SEAMS = [
@@ -283,7 +283,7 @@ const CONFIG_TEXT = JSON.stringify({
   socket: "/repo/runtime/hub.sock",
   log: "/repo/runtime/hub.log",
   bind: "192.0.2.10",
-  advertise: "desk.local",
+  advertise: "192.0.2.10",
 });
 
 test("construction touches no seam: no probe, no spawn, no connect, no notify, no timer ", () => {
@@ -608,7 +608,7 @@ test("a hard non-resolution toasts a warning, once ", async () => {
   await f.launcher.checkAdvertisedName();
   assert.deepEqual(f.h.lookups, [HOST], "the check is one-shot");
   assert.deepEqual(f.h.notifies, [
-    { message: "pi-to-go: desk.local does not resolve", level: "warning" },
+    { message: "pi-to-go: 192.0.2.10 does not resolve", level: "warning" },
   ]);
 });
 
@@ -658,7 +658,7 @@ test("start() is closed-guarded like every other entry: a start after close is i
 });
 
 test("the exported text helpers build the  toast and strip the hub prefix exactly once", () => {
-  assert.equal(readyMessage("desk.local", 4599), "pi-to-go ready at http://desk.local:4599");
+  assert.equal(readyMessage("192.0.2.10", 4599), "pi-to-go ready at http://192.0.2.10:4599");
   assert.equal(failureMessage("boom"), "pi-to-go: api-hub failed — boom");
   assert.equal(stripHubFailurePrefix("api-hub failed — boom"), "boom");
   assert.equal(stripHubFailurePrefix("no prefix here"), "no prefix here");

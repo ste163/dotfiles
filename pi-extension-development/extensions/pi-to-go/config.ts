@@ -61,7 +61,7 @@ export interface Environment {
   logPath: string;
   /** Interface address the hub binds; never `0.0.0.0`. */
   bindHost: string;
-  /** `.local` name the hub advertises and the page links to. */
+  /** Address the hub advertises: what the page prints and what a client dials. */
   advertiseHost: string;
 }
 
@@ -204,7 +204,7 @@ export function bridgeActive(mode: RunMode): boolean {
   return mode === "tui" || mode === "rpc";
 }
 
-/** macOS answers a host's own `.local` name with 127.0.0.1, so loopback counts as reachable. */
+/** Loopback counts as reachable: a name that resolves to this machine is still this machine. */
 export function isLoopback(address: string): boolean {
   return address === "127.0.0.1" || address === "::1";
 }

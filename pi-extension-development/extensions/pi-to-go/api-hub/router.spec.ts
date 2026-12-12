@@ -238,7 +238,7 @@ const CONFIG_TEXT = JSON.stringify({
   socket: SOCKET,
   log: LOG,
   bind: "192.0.2.5",
-  advertise: "desk.local",
+  advertise: "192.0.2.10",
 });
 
 const WEB_FILES: Record<string, string> = {
@@ -366,7 +366,7 @@ const captured: { http?: HttpRequestHandler; connect?: OnBridgeConnection } = {}
 
 const config: PiToGoConfig = {
   bindHost: "192.0.2.5",
-  advertiseHost: "desk-1.local",
+  advertiseHost: "192.0.2.10",
   port: 4599,
   batchMs: 200,
   keepaliveMs: 15,
@@ -602,7 +602,7 @@ const GUARD_PASSED = "400 invalid_command message must be a string";
 /** The Origin guard refused the request in its own words. */
 const GUARD_REFUSED = "400 invalid_command origin is not an api-hub origin";
 /** A host name with letters that carry case, the shape `os.hostname` reports. */
-const MIXED_CASE_HOST = "Box-1.Local";
+const MIXED_CASE_HOST = "Box-1.Example";
 
 // --- startup: order, refusals, chmod ----------------------------------------
 
@@ -634,7 +634,7 @@ test("the startup order is directory, TCP bind, probe, unlink, socket bind, chmo
   assert.deepEqual(record.order, expected);
   assert.deepEqual(
     record.logs.filter((line) => line.startsWith("api-hub listening")),
-    ["api-hub listening on 192.0.2.5:4599 as desk.local"],
+    ["api-hub listening on 192.0.2.5:4599 as 192.0.2.10"],
   );
 });
 
@@ -755,7 +755,7 @@ test("GET /api/health carries the seven  fields", async () => {
     protocol: PROTOCOL,
     uptime: 10_000,
     bindAddress: "192.0.2.5",
-    advertisedName: "desk-1.local",
+    advertisedName: "192.0.2.10",
     bridges: 1,
     clients: 1,
     drops: 4,
@@ -1408,13 +1408,13 @@ test("an absent Origin is accepted; a foreign Origin is rejected; the hub's own 
   const env = hub();
   const socket = bridge(env);
   const acceptedOrigins = [
-    "http://desk-1.local:4599",
+    "http://192.0.2.10:4599",
     "http://192.0.2.5:4599",
-    "http://desk-1.local:4599/",
+    "http://192.0.2.10:4599/",
   ];
   const accepted = await chatOrigins(env, socket, acceptedOrigins);
   assert.deepEqual(accepted, [200, 200, 200]);
-  const foreign = ["http://elsewhere.local:4599", "http://192.0.2.5:9999", "null", ""];
+  const foreign = ["http://203.0.113.9:4599", "http://192.0.2.5:9999", "null", ""];
   const rejected = await Promise.all(
     foreign.map(async (origin) => {
       const res = testResponse();
@@ -1434,14 +1434,14 @@ test("the hub's own mixed-case name passes the Origin guard in every case ", asy
   const env = hub({ advertiseHost: MIXED_CASE_HOST });
   bridge(env);
   // A browser lowercases the `Origin` host, so the page loaded from
-  // `http://Box-1.Local:4599` arrives as `http://box-1.local:4599`. Every
+  // `http://Box-1.Example:4599` arrives as `http://box-1.example:4599`. Every
   // spelling of the hub's own name is the hub's own origin.
   const own = [
-    "http://Box-1.Local:4599",
-    "http://box-1.local:4599",
-    "http://BOX-1.LOCAL:4599",
-    "http://BoX-1.LoCaL:4599",
-    "http://box-1.local:4599/",
+    "http://Box-1.Example:4599",
+    "http://box-1.example:4599",
+    "http://BOX-1.EXAMPLE:4599",
+    "http://BoX-1.Example:4599",
+    "http://box-1.example:4599/",
   ];
   const verdicts = await Promise.all(own.map(async (origin) => originVerdict(env, origin)));
   assert.deepEqual(verdicts, [
@@ -1455,15 +1455,17 @@ test("the hub's own mixed-case name passes the Origin guard in every case ", asy
   assert.equal(absent, GUARD_PASSED);
 });
 
-test("the bindAddress side of the Origin guard folds case as well ", async () => {
-  const env = hub({ advertiseHost: MIXED_CASE_HOST, bindHost: "Desk-GW.Local" });
+test("the bindAddress side of the Origin guard folds case as well", async () => {
+  const env = hub({ advertiseHost: MIXED_CASE_HOST, bindHost: "Box-2.Example" });
   bridge(env);
   const own = [
-    "http://Desk-GW.Local:4599",
-    "http://desk-gw.local:4599",
-    "http://DESK-GW.LOCAL:4599",
-    "http://Box-1.Local:4599",
-    "http://box-1.local:4599",
+    // the advertised host
+    "http://Box-1.Example:4599",
+    "http://box-1.example:4599",
+    "http://BOX-1.EXAMPLE:4599",
+    // the bind host, which is a second accepted origin
+    "http://Box-2.Example:4599",
+    "http://box-2.example:4599",
   ];
   const verdicts = await Promise.all(own.map(async (origin) => originVerdict(env, origin)));
   assert.deepEqual(verdicts, [
@@ -1479,11 +1481,10 @@ test("a foreign Origin is refused in every case ", async () => {
   const env = hub({ advertiseHost: MIXED_CASE_HOST });
   bridge(env);
   const foreign = [
-    "http://Elsewhere.Local:4599",
-    "http://elsewhere.local:4599",
-    "http://ELSEWHERE.LOCAL:4599",
-    "http://box-1.local.example:4599",
-    "http://BOX-1.LOCAL:9999",
+    "http://203.0.113.9:4599",
+    "http://198.51.100.7:4599",
+    "http://box-1.example.example:4599",
+    "http://BOX-1.EXAMPLE:9999",
     "null",
     "",
   ];

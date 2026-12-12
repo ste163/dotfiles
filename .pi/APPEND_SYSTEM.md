@@ -26,7 +26,9 @@ You will never use git commit or git push. You make code updates, but I am the r
 
 ## Consent before edits
 
-Never write or edit files without explicit consent. Discuss and propose first; "discuss" and "write" are separate gates. Implement only on a go.
+Never write or edit without an explicit go. Discussing, agreeing, answering a
+question, reacting to output, or asking for a plan is not a go. One go covers one
+change. After a correction, stop and re-plan.
 
 ## No emojis in code
 

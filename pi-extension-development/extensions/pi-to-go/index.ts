@@ -187,9 +187,9 @@ export function clientsText(count: number): string {
  * The footer states, as a pure function of plain state and the theme.
  *
  * ```text
- * ready, nobody watching   pi-to-go | id: a3f91c | url: mac.local:4599
- * one stream open          pi-to-go | id: a3f91c | url: mac.local:4599 | 1 client connected
- * several streams          pi-to-go | id: a3f91c | url: mac.local:4599 | 3 clients connected
+ * ready, nobody watching   pi-to-go | id: a3f91c | url: 192.0.2.10:4599
+ * one stream open          pi-to-go | id: a3f91c | url: 192.0.2.10:4599 | 1 client connected
+ * several streams          pi-to-go | id: a3f91c | url: 192.0.2.10:4599 | 3 clients connected
  * spawn failed             pi-to-go | api-hub failed
  * json or print mode       nothing, the slot is never written
  * ```
@@ -258,7 +258,7 @@ export interface PiToGoHandle {
 interface RenderedAddresses {
   /** `host:port` of the address the hub bound — the fallback address. */
   readonly bind: string;
-  /** The advertised `.local` name — the primary address everywhere. */
+  /** The advertised address — what every client is told to dial. */
   readonly advertised: string;
 }
 

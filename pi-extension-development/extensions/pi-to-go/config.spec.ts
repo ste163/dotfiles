@@ -41,7 +41,7 @@ const FILE = {
   socket: "/repo/app/runtime/hub.sock",
   log: "/repo/app/runtime/hub.log",
   bind: "192.0.2.10",
-  advertise: "desk-1.local",
+  advertise: "192.0.2.10",
 };
 
 /** A reader that answers with the given text, for one path only. */
@@ -71,7 +71,7 @@ test("a complete file resolves to exactly its five values plus the tuning consta
   assert.equal(config.socketPath, "/repo/app/runtime/hub.sock");
   assert.equal(config.logPath, "/repo/app/runtime/hub.log");
   assert.equal(config.bindHost, "192.0.2.10");
-  assert.equal(config.advertiseHost, "desk-1.local");
+  assert.equal(config.advertiseHost, "192.0.2.10");
   for (const [key, value] of Object.entries(TUNING)) {
     assert.equal(config[key as keyof PiToGoConfig], value, key);
   }
@@ -144,8 +144,8 @@ test("the four text values must be non-empty strings", () => {
 test("nothing is derived: no interface scan, no hostname rule, no home directory", () => {
   const config = loadConfig(CWD, reader(JSON.stringify({ ...FILE, bind: "203.0.113.9" })));
   assert.equal(config.bindHost, "203.0.113.9");
-  const other = loadConfig(CWD, reader(JSON.stringify({ ...FILE, advertise: "Box-1.Local" })));
-  assert.equal(other.advertiseHost, "Box-1.Local");
+  const other = loadConfig(CWD, reader(JSON.stringify({ ...FILE, advertise: "Box-1.Example" })));
+  assert.equal(other.advertiseHost, "Box-1.Example");
 });
 
 test("isLoopback accepts 127.0.0.1 and ::1 only", () => {

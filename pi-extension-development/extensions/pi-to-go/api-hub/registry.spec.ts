@@ -104,7 +104,7 @@ function registry(withSpy: Spy, nowValues = [1_700_000_000_000]) {
   return createRegistry({
     protocol: PROTOCOL,
     bindAddress: "192.0.2.5",
-    advertisedName: "desk-1.local",
+    advertisedName: "192.0.2.10",
     now: () => nowValues[tick++ % nowValues.length] ?? 0,
     log: (line) => {
       withSpy.logs.push(line);
@@ -172,7 +172,7 @@ test("registration answers welcome with the bound addresses, then the client cou
       type: "welcome",
       protocol: PROTOCOL,
       bindAddress: "192.0.2.5",
-      advertisedName: "desk-1.local",
+      advertisedName: "192.0.2.10",
     },
     { type: "clients", count: 0 },
   ]);

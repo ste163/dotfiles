@@ -40,7 +40,7 @@
         margin: 0;
         background: var(--pi-base);
         color: var(--pi-text);
-        font: 13px/1.45 var(--pi-font);
+        font: 14.3px/1.45 var(--pi-font);
       }
       body {
         display: grid;
@@ -144,14 +144,6 @@
       /* `stopped: null` prints nothing: collapses length, toolUse, deferred and
          pending to null, so a normal tool-use turn ending is not an outcome. */
       .stop {
-        color: var(--pi-warning);
-      }
-      /* The working line is its own row under the last turn, not a tight append. */
-      .spin {
-        color: var(--pi-accent);
-        padding: 0.5em 0 0.15em;
-      }
-      .spin.queued {
         color: var(--pi-warning);
       }
       #composer {
@@ -425,7 +417,7 @@
       // Every place the page says "working" shares one timer and one frame counter: the
       // status strip, the chat's working line, and each running harness's rail chip. A
       // render clears only its own region, so nothing stale survives a re-render.
-      var spinner = { timer: null, frame: 0, regions: { strip: [], chat: [], rail: [] } };
+      var spinner = { timer: null, frame: 0, regions: { strip: [], rail: [] } };
 
       function prefersReducedMotion() {
         return (
@@ -446,11 +438,11 @@
           clearInterval(spinner.timer);
           spinner.timer = null;
         }
-        spinner.regions = { strip: [], chat: [], rail: [] };
+        spinner.regions = { strip: [], rail: [] };
       }
 
       function spinnerNodes() {
-        return spinner.regions.strip.concat(spinner.regions.chat, spinner.regions.rail);
+        return spinner.regions.strip.concat(spinner.regions.rail);
       }
 
       function syncSpinnerTimer() {
@@ -522,8 +514,6 @@
           if (harness.pending) stateRow.appendChild(span("subtle", "· queued"));
           if (harness.blocked) stateRow.appendChild(span("blocked", "· blocked"));
         }
-        // The url the page reached the hub on, which is the origin the hub answers.
-        stateRow.appendChild(span("clients", "· url: " + window.location.host));
         var clients = clientPhrase(state.clients);
         if (clients !== "") stateRow.appendChild(span("clients", "· " + clients));
         elements.footer.appendChild(where);
@@ -573,18 +563,6 @@
         clear(elements.chat);
         for (var index = 0; index < turns.length; index += 1) {
           elements.chat.appendChild(turnNode(turns[index]));
-        }
-        var harness = state.harness;
-        resetSpinners("chat");
-        if (harness !== null) {
-          if (!harness.idle) {
-            var working = el("div", "spin");
-            working.appendChild(spinnerSpan("chat"));
-            working.appendChild(document.createTextNode(" Working…"));
-            elements.chat.appendChild(working);
-          } else if (harness.pending) {
-            elements.chat.appendChild(el("div", "spin queued", "· queued"));
-          }
         }
         // A render that lands at the bottom keeps following the stream; a render while
         // the reader is scrolled up leaves the reader where they are.

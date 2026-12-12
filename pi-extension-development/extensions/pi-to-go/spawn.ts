@@ -22,7 +22,7 @@
  *    hub is respawned by every bridged pi every `retryMs`, forever.
  *
  * The advertised name is checked with one IPv4-family lookup per pi start.
- * macOS answers a host's own `.local` name with `127.0.0.1`, so loopback counts
+ * A name that resolves to this machine answers `127.0.0.1`, so loopback counts
  * as resolution success and only a hard non-resolution is reported.
  *
  * The launcher never kills the api-hub — no `kill` call exists in this file
@@ -301,7 +301,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
       try {
         const resolved = await deps.lookup(options.advertiseName);
         // Loopback counts as resolution success: macOS answers a host's own
-        // `.local` name with 127.0.0.1, so the laptop itself never toasts.
+        // a name that resolves to this machine with 127.0.0.1, so the laptop itself
         if (isLoopback(resolved.address)) return;
       } catch {
         deps.notify(`pi-to-go: ${options.advertiseName} does not resolve`, "warning");

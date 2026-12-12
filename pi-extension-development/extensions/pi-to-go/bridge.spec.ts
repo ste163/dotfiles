@@ -45,7 +45,7 @@ const CONFIG_TEXT = JSON.stringify({
   socket: "/repo/runtime/hub.sock",
   log: "/repo/runtime/hub.log",
   bind: "192.0.2.10",
-  advertise: "desk.local",
+  advertise: "192.0.2.10",
 });
 
 const config = (overrides: Partial<PiToGoConfig> = {}): PiToGoConfig => ({
@@ -53,14 +53,14 @@ const config = (overrides: Partial<PiToGoConfig> = {}): PiToGoConfig => ({
   socketPath: "/repo/runtime/hub.sock",
   logPath: "/repo/runtime/hub.log",
   bindHost: "192.0.2.10",
-  advertiseHost: "desk.local",
+  advertiseHost: "192.0.2.10",
   protocol: "2",
   ...TUNING,
   ...overrides,
 });
 
 /** The config's own advertised-name guess, which the hub's `welcome` must beat. */
-const LOCAL_GUESS_HOST = "desk.local";
+const LOCAL_GUESS_HOST = "192.0.2.10";
 
 const firstHarness: Harness = {
   id: "a3f91c",
@@ -365,13 +365,13 @@ test("welcome addresses beat every local config guess ", () => {
     type: "welcome",
     protocol: PROTOCOL,
     bindAddress: "10.0.0.7:4700",
-    advertisedName: "hub.local",
+    advertisedName: "198.51.100.7",
   });
   const addresses: BridgeAddresses | null = bridge.addresses;
   assert.deepEqual(addresses, {
     bindAddress: "10.0.0.7:4700",
-    advertisedName: "hub.local",
-    url: "http://hub.local:4700",
+    advertisedName: "198.51.100.7",
+    url: "http://198.51.100.7:4700",
   });
   assert.notEqual(addresses?.url, `http://${LOCAL_GUESS_HOST}:4700`);
 });
