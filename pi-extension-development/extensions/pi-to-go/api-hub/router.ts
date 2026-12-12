@@ -27,8 +27,9 @@
  * code this project never emits. POST guards run before any forwarding — `Content-Type:
  * application/json`, `message` a string, `type` absent (defaults to `auto`) or
  * one of the three accepted values, and an `Origin` that is absent or one of the
- * hub's own origins — and a failure is `invalid_command` with a 400 that never
- * reaches a bridge (§5, §7). The size guard comes with them: a body past
+ * hub's own origins, its host compared case-insensitively because a browser
+ * lowercases the `Origin` host — and a failure is `invalid_command` with a 400
+ * that never reaches a bridge (§5, §7). The size guard comes with them: a body past
  * `MAX_BODY_BYTES` is never accumulated, the request is destroyed and the answer is
  * `invalid_command` at 413, also never forwarded (§7).
  *
@@ -326,9 +327,13 @@ export function createRouter(options: RouterOptions): Router {
   const streams = new Set<Stream>();
   /** Forwarded requests still waiting, keyed by answering bridge id + `reqId`. */
   const pending = new Map<string, Pending>();
+  // Case is folded on both sides of the guard's comparison (§7): a browser
+  // lowercases the host of the `Origin` it sends, so the page loaded from the
+  // hub's own mixed-case name arrives spelled in lowercase and is the hub's own
+  // origin all the same. IPv4 literals carry no case, so they are unaffected.
   const ownOrigins = new Set([
-    `${config.advertiseHost}:${String(config.port)}`,
-    `${bindAddress}:${String(config.port)}`,
+    `${config.advertiseHost}:${String(config.port)}`.toLowerCase(),
+    `${bindAddress}:${String(config.port)}`.toLowerCase(),
   ]);
   let sseDrops = 0;
   let seq = 0;
@@ -462,7 +467,9 @@ export function createRouter(options: RouterOptions): Router {
     const origin = originHeader(req);
     if (origin !== null) {
       const hostPort = originHostPort(origin);
-      if (hostPort === null || !ownOrigins.has(hostPort)) {
+      // §7: the host comparison is case-insensitive, so the folded value is what
+      // meets the folded set. A foreign host stays foreign in every case.
+      if (hostPort === null || !ownOrigins.has(hostPort.toLowerCase())) {
         return { ok: false, error: "origin is not an api-hub origin" };
       }
     }

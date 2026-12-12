@@ -49,7 +49,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +114,16 @@ const ASK_COMMAND = "/pi-to-go-ask";
 
 /** A scratch port, deliberately away from the 4599 default (§10). */
 const PORT = 45199;
+/**
+ * A second scratch port for the origin leg (brief C9): the run's own hub is
+ * listening on `PORT` for the whole run, so the leg's hub needs a port of its own.
+ * Both are far from the plan's 4599, which is the user's live hub and never probed.
+ */
+const ORIGIN_PORT = 45198;
+/** The protocol tag the scratch hubs speak, the same literal the HTTP asserts read. */
+const PROTOCOL_TAG = "1";
+/** The mixed-case advertised name the origin leg puts in play (brief C9). */
+const MIXED_CASE_HOST = "Mac-Pro.Local";
 /** The plan's default port, asserted distinct from the scratch port. */
 const DEFAULT_PORT = 4599;
 
@@ -257,13 +267,13 @@ const sweepStaleHubs = async () => {
 };
 
 /** Bind-probe the scratch port: "free" is the proof a hub let go of it. */
-const portStateOf = (host) =>
+const portStateOf = (host, port = PORT) =>
   new Promise((resolve) => {
     const probe = createServer();
     probe.once("error", (error) => {
       resolve(String(error.code ?? "unknown"));
     });
-    probe.listen(PORT, host, () => {
+    probe.listen(port, host, () => {
       probe.close(() => resolve("free"));
     });
   });
@@ -363,6 +373,8 @@ const makeTree = () => {
     // and the cwd the hub is spawned in. A spawn into a missing cwd is an ENOENT.
     "run",
     "run/logs",
+    "origin",
+    "origin/logs",
     "occ",
     "occ/logs",
     "final",
@@ -420,13 +432,16 @@ const lanAddress = () => {
 };
 
 /** The five `PI_TO_GO_*` overrides for one leg (§10). Nothing reaches `~/.pi-to-go/`. */
-const hubEnv = (base, host) => ({
-  PI_TO_GO_PORT: String(PORT),
+const hubEnv = (base, host, over = {}) => ({
+  PI_TO_GO_PORT: String(over.port ?? PORT),
   PI_TO_GO_SOCKET: scratchPath(base, "api-hub.sock"),
   PI_TO_GO_LOG: scratchPath(base, "logs", "api-hub.log"),
   PI_TO_GO_BIND_HOST: host,
   // The address, not the `.local` name: an mDNS lookup costs seconds here (§13 limit 13).
-  PI_TO_GO_ADVERTISE_HOST: host,
+  // `over.advertiseHost` is the only place a *name* enters the driver, and the origin
+  // leg (brief C9) is exactly why: an IPv4 literal has no case, so a case-folded
+  // hostname guard is invisible while every advertised host is an address.
+  PI_TO_GO_ADVERTISE_HOST: over.advertiseHost ?? host,
 });
 
 const hubUrl = (host) => `http://${host}:${String(PORT)}`;
@@ -434,10 +449,10 @@ const hubUrl = (host) => `http://${host}:${String(PORT)}`;
 // --- The api-hub process ---
 
 /** Spawn the hub detached, exactly as a bridge spawns it (§2). */
-const startHub = (base, host) => {
+const startHub = (base, host, over = {}) => {
   const proc = spawn(process.execPath, [HUB_ENTRY], {
     cwd: scratchPath(base),
-    env: { ...process.env, ...hubEnv(base, host) },
+    env: { ...process.env, ...hubEnv(base, host, over) },
     detached: true,
     stdio: "ignore",
   });
@@ -494,6 +509,48 @@ const post = async (host, path, body, timeoutMs) => {
   }
   return { status: res.status, text, json };
 };
+
+// --- The page's one-file contract (§3 Static serving, brief C10) ---
+
+/**
+ * The accepted PoC page's byte size, the floor the app page must clear: the C10 shell
+ * is the same one file, with the reducer and the shell styles added.
+ */
+const PAGE_BASELINE_BYTES = 6733;
+/** The palette marker the app page's `:root` block carries (brief C10). */
+const PALETTE_MARKER = "--pi-accent";
+/**
+ * Every mount id the page's reducer writes into. A page that renders nothing in a
+ * browser cannot carry all six, which is why the leg reads them from the served bytes.
+ */
+const PAGE_MOUNT_IDS = ["rail", "chat", "composer", "header", "footer", "log"];
+
+/** Every quoted `src=`/`href=` value in a page, in source order. */
+const srcHrefValues = (html) =>
+  [...html.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(
+    (match) => match[1] ?? match[2] ?? "",
+  );
+
+/**
+ * Publish one harness on a scratch hub with a raw `register` line on that hub's own
+ * scratch unix socket. No `pi` process is involved: the harness exists so the hub's
+ * POST guards run at all (the harness lookup answers 404 before them), and its
+ * socket never answers a forwarded request — which no leg request can reach, because
+ * every body in the origin leg dies at a guard (brief C9). The socket stays open for
+ * the leg: closing it would prune the row and arm the hub's grace exit.
+ */
+const registerScratchHarness = (base, harness) =>
+  new Promise((resolve, reject) => {
+    const socket = createConnection(scratchPath(base, "api-hub.sock"));
+    socket.once("error", (error) => {
+      socket.destroy();
+      reject(error);
+    });
+    socket.once("connect", () => {
+      socket.write(`${JSON.stringify({ type: "register", ...harness, protocol: PROTOCOL_TAG })}\n`);
+      resolve(socket);
+    });
+  });
 
 // --- SSE stream client ---
 
@@ -765,8 +822,14 @@ const run = async () => {
   const root = await get(host, "/", T.http);
   const webPath = await get(host, "/web/index.html", T.http);
   const served = root.text;
-  const plainPage =
-    !served.includes("<style") && !served.includes("<link") && !served.includes("http://");
+  const pageBytes = Buffer.byteLength(served, "utf8");
+  const styleBlocks = (served.match(/<style\b/g) ?? []).length;
+  const externalRefs = srcHrefValues(served).filter((value) => value.includes("http://"));
+  // Brief C10 restates this leg's letter, not its intent: the accepted page had no CSS
+  // at all, and the app page has exactly one `<style>` block and no other asset. The
+  // one-file contract is what the leg proves — one style block, no `<link rel>`, no
+  // `<script src>`, no external URL in any `src`/`href`, and a page that grew past the
+  // accepted one.
   check(
     "0-page-served-at-root",
     root.status === 200 &&
@@ -774,8 +837,12 @@ const run = async () => {
       served.includes("pi-to-go") &&
       served.includes("Send") &&
       served.includes("Abort") &&
-      plainPage,
-    `GET / -> ${String(root.status)}, ${String(served.length)} bytes, no css, no link, no external asset`,
+      !served.includes("<link rel") &&
+      !served.includes("<script src") &&
+      externalRefs.length === 0 &&
+      styleBlocks === 1 &&
+      pageBytes > PAGE_BASELINE_BYTES,
+    `GET / -> ${String(root.status)}, ${String(pageBytes)} bytes (accepted page ${String(PAGE_BASELINE_BYTES)}), ${String(styleBlocks)} <style> block, no <link rel>, no <script src>, no http:// in any src/href (${String(externalRefs.length)} external refs)`,
   );
   check(
     "0-page-served-at-web-path",
@@ -973,6 +1040,17 @@ const run = async () => {
       "4-history-never-carries-the-in-flight-turn",
       duringRows.length === rows.length && duringRows.every((row) => row.assistantText.length > 0),
       `mid-run history returns ${String(duringRows.length)} settled rows while the stream is mid turn (delta of ${String(inflightDelta.frame.text.length)} chars in flight)`,
+    );
+
+    // --- Brief C10: the page the reducer writes into. Additive leg ---
+    const app = await get(host, "/", T.http);
+    const mountAttrs = PAGE_MOUNT_IDS.map((id) => `id="${id}"`);
+    check(
+      "0-page-carries-the-palette-and-every-mount-id",
+      app.status === 200 &&
+        app.text.includes(PALETTE_MARKER) &&
+        mountAttrs.every((attribute) => app.text.includes(attribute)),
+      `GET / -> ${String(app.status)}, ${PALETTE_MARKER} present; every reducer mount id present (${PAGE_MOUNT_IDS.join(", ")})`,
     );
 
     // --- §11.6: steer mid-run, with the deltas continuing into the next turn ---
@@ -1337,6 +1415,106 @@ const run = async () => {
     recovered.status === 200,
     `SIGCONT on pid ${String(dPid)}; GET history -> ${String(recovered.status)}`,
   );
+
+  // --- §11.16 (brief C9): the Origin guard folds host case, with a NAME in play ---
+  // Every other leg advertises an IPv4 and sends an Origin naming an IPv4, and an
+  // IPv4 literal has no case, so the hub's hostname comparison is invisible to them.
+  // This hub advertises a mixed-case name — the shape `os.hostname()` produces — and
+  // its harness is published by a raw `register` line on its own scratch socket: no
+  // `pi`, no bridge, so nothing here can hand a chat to a harness. Every body is
+  // `{ message: 7 }`, which dies at the `message` guard, so a guard *pass* is
+  // observable as that 400 and a guard failure as the origin 400 (§7).
+  check(
+    "16-origin-scratch-port-is-not-the-default",
+    ORIGIN_PORT !== DEFAULT_PORT && ORIGIN_PORT !== PORT,
+    `origin port ${String(ORIGIN_PORT)}, run port ${String(PORT)}, plan port ${String(DEFAULT_PORT)}`,
+  );
+  const originPortState = await portStateOf(host, ORIGIN_PORT);
+  check(
+    "16-origin-scratch-port-free",
+    originPortState === "free",
+    `port ${String(ORIGIN_PORT)}: ${originPortState}`,
+  );
+  startHub("origin", host, { advertiseHost: MIXED_CASE_HOST, port: ORIGIN_PORT });
+  const originListening = await waitFor(
+    "the mixed-case hub logging that it listens",
+    T.hubStart,
+    () =>
+      logLines("origin").find((candidate) => candidate.startsWith("api-hub listening on ")) ??
+      false,
+  );
+  check(
+    "16-origin-hub-advertises-a-mixed-case-name",
+    String(originListening).includes(` as ${MIXED_CASE_HOST}`),
+    `log line ${JSON.stringify(originListening)}`,
+  );
+  const scratchHarness = {
+    id: "c9fak0",
+    pid: process.pid,
+    cwd: SCRATCH,
+    harness: {
+      id: "c9fak0",
+      cwd: SCRATCH,
+      model: { provider: "steambox", id: PROVIDER_MODEL },
+      thinking: "medium",
+      idle: true,
+      pending: false,
+      blocked: false,
+    },
+  };
+  const fakeBridge = await registerScratchHarness("origin", scratchHarness);
+  const originChat = async (origin) => {
+    const headers = { "Content-Type": "application/json" };
+    if (origin !== undefined) headers.Origin = origin;
+    const res = await fetch(`http://${host}:${String(ORIGIN_PORT)}/api/harness/c9fak0/chat`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message: 7 }),
+      signal: AbortSignal.timeout(T.http),
+    });
+    const payload = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(payload);
+    } catch {
+      json = null;
+    }
+    return `${String(res.status)} ${String(json?.code)} ${String(json?.error)}`;
+  };
+  const GUARD_PASS = "400 invalid_command message must be a string";
+  const GUARD_REFUSAL = "400 invalid_command origin is not an api-hub origin";
+  const ownSpellings = [
+    `http://${MIXED_CASE_HOST}:${String(ORIGIN_PORT)}`,
+    `http://${MIXED_CASE_HOST.toLowerCase()}:${String(ORIGIN_PORT)}`,
+    `http://${MIXED_CASE_HOST.toUpperCase()}:${String(ORIGIN_PORT)}`,
+  ];
+  const ownVerdicts = await Promise.all(ownSpellings.map(async (origin) => originChat(origin)));
+  check(
+    "16-own-name-origin-passes-the-guard-in-every-case",
+    ownVerdicts.every((verdict) => verdict === GUARD_PASS),
+    `advertiseHost ${MIXED_CASE_HOST}; Origins ${JSON.stringify(ownSpellings)} -> ${JSON.stringify(ownVerdicts)}; every body died at the message guard, so nothing forwarded`,
+  );
+  const bindVerdict = await originChat(`http://${host}:${String(ORIGIN_PORT)}`);
+  check(
+    "16-bind-address-origin-still-passes-the-guard",
+    bindVerdict === GUARD_PASS,
+    `Origin http://${host}:${String(ORIGIN_PORT)} -> ${bindVerdict}`,
+  );
+  const absentVerdict = await originChat(undefined);
+  check(
+    "16-absent-origin-still-passes-the-guard",
+    absentVerdict === GUARD_PASS,
+    `no Origin header -> ${absentVerdict}`,
+  );
+  const foreignVerdict = await originChat(`http://Elsewhere.Local:${String(ORIGIN_PORT)}`);
+  check(
+    "16-foreign-origin-is-rejected",
+    foreignVerdict === GUARD_REFUSAL,
+    `Origin http://Elsewhere.Local:${String(ORIGIN_PORT)} -> ${foreignVerdict}`,
+  );
+  // The leg's harness socket goes last: while it is open the hub has a bridge, so no
+  // grace exit is armed by it, and the driver kills the hub itself in cleanup.
+  fakeBridge.destroy();
 };
 
 /** A capped tail of a long list, with the whole count: a failure report stays readable. */

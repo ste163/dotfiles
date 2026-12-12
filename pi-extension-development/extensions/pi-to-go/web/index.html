@@ -4,31 +4,260 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>pi-to-go</title>
+    <style>
+      /*
+        The palette is the pi theme's tokens, hard-coded. §3 says the page is a proof
+        of the backend served same-origin by the api-hub, so there is no theme
+        endpoint to negotiate with and no asset to fetch: the colours live here, in the
+        one style block this page is allowed. Plain text, no markdown — §3 exposes
+        text blocks only, so a renderer would have nothing true to render.
+      */
+      :root {
+        --pi-base: #232136;
+        --pi-surface: #2a273f;
+        --pi-overlay: #393552;
+        --pi-text: #e0def4;
+        --pi-subtle: #908caa;
+        --pi-muted: #6e6a86;
+        --pi-accent: #ea9a97;
+        --pi-border: #ea9a97;
+        --pi-hl: #44415a;
+        --pi-success: #3e8fb0;
+        --pi-error: #eb6f92;
+        --pi-warning: #f6c177;
+        --pi-font: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      }
+      /*
+        Full-screen app shell: the viewport is the app, so the document itself never
+        scrolls. Only #chat scrolls, which keeps rail, composer, header and footer
+        pinned. The zone order is rail · chat · composer · header · footer, so `1fr`
+        sits on the chat row.
+      */
+      html,
+      body {
+        height: 100dvh;
+        overflow: hidden;
+        margin: 0;
+        background: var(--pi-base);
+        color: var(--pi-text);
+        font: 13px/1.45 var(--pi-font);
+      }
+      body {
+        display: grid;
+        grid-template-rows: auto 1fr auto auto auto;
+      }
+      #rail {
+        max-height: 24vh;
+        overflow-y: auto;
+        background: var(--pi-surface);
+        border-bottom: 1px solid var(--pi-hl);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1ch auto auto 1fr auto auto;
+        gap: 0.6em;
+        align-items: baseline;
+        padding: 0.15em 0.6em;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      /* The selected row is marked by an inset bar, not by a background: a background
+         would move the text the row is named by. */
+      .row.sel {
+        box-shadow: inset 2px 0 0 var(--pi-accent);
+        color: var(--pi-accent);
+      }
+      .mark {
+        color: var(--pi-accent);
+      }
+      .cell {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .chips {
+        display: flex;
+        gap: 0.4em;
+      }
+      .chip {
+        font-size: 11px;
+        padding: 0 0.3em;
+      }
+      .chip.idle {
+        color: var(--pi-muted);
+      }
+      .chip.run {
+        color: var(--pi-success);
+      }
+      .chip.queued {
+        color: var(--pi-warning);
+      }
+      .chip.blocked {
+        color: var(--pi-error);
+      }
+      .abort {
+        border: 1px solid var(--pi-hl);
+        background: transparent;
+        color: var(--pi-subtle);
+        font: inherit;
+        font-size: 11px;
+        padding: 0 0.35em;
+      }
+      #chat {
+        overflow-y: auto;
+        padding: 0.4em 0.8em;
+      }
+      .turn {
+        border-bottom: 1px solid var(--pi-hl);
+        padding: 0.35em 0;
+      }
+      .user {
+        background: var(--pi-surface);
+        white-space: pre-wrap;
+      }
+      .user::before {
+        content: "› ";
+        color: var(--pi-accent);
+      }
+      .asst {
+        white-space: pre-wrap;
+      }
+      .tool {
+        color: var(--pi-muted);
+      }
+      .tool::before {
+        content: "› ";
+      }
+      .tool .chip.ok {
+        color: var(--pi-success);
+      }
+      .tool .chip.error {
+        color: var(--pi-error);
+      }
+      .tool .chip.running {
+        color: var(--pi-subtle);
+      }
+      /* `stopped: null` prints nothing: §3 collapses length, toolUse, deferred and
+         pending to null, so a normal tool-use turn ending is not an outcome. */
+      .stop {
+        color: var(--pi-warning);
+      }
+      .spin {
+        color: var(--pi-accent);
+      }
+      .spin.queued {
+        color: var(--pi-warning);
+      }
+      #composer {
+        border-top: 1px solid var(--pi-hl);
+        background: var(--pi-surface);
+      }
+      #composer form {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 0.5em;
+        padding: 0.4em 0.6em;
+      }
+      #prompt {
+        background: transparent;
+        border: 0;
+        outline: 0;
+        color: var(--pi-text);
+        caret-color: var(--pi-accent);
+        font: inherit;
+      }
+      #send {
+        border: 1px solid var(--pi-accent);
+        background: transparent;
+        color: var(--pi-accent);
+        font: inherit;
+      }
+      /* §4: a chat sent while `blocked` is queued as `steer`, never rejected, so Send
+         stays enabled and the hint says where the answer is: the dialog is answered at
+         the desk, never from the page (§7). */
+      .hint {
+        grid-column: 1 / -1;
+        color: var(--pi-muted);
+      }
+      .hint[hidden] {
+        display: none;
+      }
+      #header {
+        background: var(--pi-overlay);
+        border-top: 1px solid var(--pi-hl);
+        padding: 0.3em 0.6em;
+      }
+      .accent {
+        color: var(--pi-accent);
+      }
+      .cwd {
+        color: var(--pi-muted);
+      }
+      .subtle {
+        color: var(--pi-subtle);
+      }
+      .blocked {
+        color: var(--pi-error);
+      }
+      .clients {
+        color: var(--pi-muted);
+      }
+      /* §6's footer row, replicated: `pi-to-go | id: … | url: … | N client(s) …`. The
+         header carries the same facts as a panel; the duplication is the design. */
+      #footer {
+        background: var(--pi-surface);
+        border-top: 1px solid var(--pi-hl);
+        color: var(--pi-muted);
+        padding: 0.3em 0.6em;
+      }
+      /* The hub's answer to a POST lives on one muted line, not a panel. */
+      #log {
+        color: var(--pi-muted);
+        max-height: 44px;
+        overflow: hidden;
+        padding: 0.2em 0.6em;
+      }
+      @media (max-width: 640px) {
+        #rail {
+          max-height: 22vh;
+        }
+        #header .line2 {
+          display: none;
+        }
+        #footer {
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+      }
+    </style>
   </head>
   <body>
-    <h1>pi-to-go</h1>
-    <p>
-      <button id="refresh" type="button">Refresh harnesses</button>
-      <span id="status">no harness selected</span>
-    </p>
-    <ul id="harnesses"></ul>
-    <h2>selected harness</h2>
-    <pre id="selected">-</pre>
-    <h2>history</h2>
-    <pre id="history">-</pre>
-    <h2>stream</h2>
-    <form id="composer">
-      <input id="message" type="text" size="48" placeholder="one short sentence" />
-      <button id="send" type="submit">Send</button>
-      <button id="abort" type="button">Abort</button>
-    </form>
-    <pre id="stream">-</pre>
+    <div id="rail"></div>
+    <div id="chat" aria-live="polite"></div>
+    <div id="composer">
+      <form id="form">
+        <input id="prompt" type="text" placeholder="one short sentence" autocomplete="off" />
+        <button id="send" type="submit">Send</button>
+        <div class="hint" id="hint" hidden>
+          blocked on a terminal dialog: this message is queued as steer and delivered after the
+          current turn finishes (§4) — answer the dialog at the desk (§7)
+        </div>
+      </form>
+    </div>
+    <div id="header">
+      <div class="line1" id="headerLine1"></div>
+      <div class="line2" id="headerLine2"></div>
+    </div>
+    <div id="footer"></div>
+    <div id="log"></div>
     <script>
-      // pi-to-go.md §3: the page is a proof of the backend, not a product. No CSS, no
-      // framework, no build step, no external asset: one file, plain DOM calls, served
-      // same-origin by the api-hub. Same-origin is also the whole security story (§7):
-      // the browser sets `Origin` on its own, and the POST bodies declare
-      // `Content-Type: application/json`, which is the guard the hub checks.
+      // pi-to-go.md §3: one hand-written page, served same-origin by the api-hub, with
+      // no link element, no script-src attribute, no external URL and no build step.
+      // Same-origin is also the whole security story (§7): the browser sets `Origin` on
+      // its own and the POST bodies declare `Content-Type: application/json`, which is
+      // the guard the hub checks. The page is the harness's remote front end: it can
+      // read the conversation and hand a prompt over, and it can see a dialog — never
+      // answer one (§7).
       "use strict";
 
       var KEEPALIVE_MS = 15000;
@@ -38,36 +267,383 @@
       // client, and they are compared on `visibilitychange`, not on a live timer,
       // because background tabs throttle timers.
       var WATCHDOG_MULTIPLIER = 3;
+      // The rail is the live list of harnesses (§3's `GET /api/harnesses`). `state`
+      // frames keep the *selected* harness fresh, and nothing keeps an unselected row
+      // fresh, so the rail is re-polled on its own interval.
+      var RAIL_POLL_MS = 5000;
 
       var elements = {
-        status: document.getElementById("status"),
-        harnesses: document.getElementById("harnesses"),
-        selected: document.getElementById("selected"),
-        history: document.getElementById("history"),
-        stream: document.getElementById("stream"),
-        message: document.getElementById("message"),
+        rail: document.getElementById("rail"),
+        chat: document.getElementById("chat"),
+        prompt: document.getElementById("prompt"),
+        hint: document.getElementById("hint"),
+        headerLine1: document.getElementById("headerLine1"),
+        headerLine2: document.getElementById("headerLine2"),
+        footer: document.getElementById("footer"),
+        log: document.getElementById("log"),
       };
 
       // Selection is a click on a row that assigns the id to a variable and opens that
       // stream: no navigation, no query string (§3).
-      var harnessId = null;
-      var source = null;
-      var lastFrameAt = 0;
-
-      function show(element, value) {
-        element.textContent = JSON.stringify(value, null, 2);
-      }
+      var state = {
+        harnessId: null,
+        source: null,
+        lastFrameAt: 0,
+        harness: null,
+        harnesses: [],
+        history: [],
+        live: [],
+        openTurn: null,
+        atBottom: true,
+        clients: 0,
+      };
 
       function say(text) {
-        elements.status.textContent = text;
+        elements.log.textContent = text;
       }
 
-      function appendFrame(frame) {
-        elements.stream.textContent += frame + "\n";
+      function el(name, className, text) {
+        var node = document.createElement(name);
+        if (className !== undefined) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
       }
 
-      // §7: the hub accepts only `Content-Type: application/json` POSTs, and the browser
-      // supplies `Origin` itself on a same-origin fetch.
+      function clear(node) {
+        while (node.firstChild !== null) node.removeChild(node.firstChild);
+      }
+
+      function span(className, text) {
+        return el("span", className, text);
+      }
+
+      function join(parts, separator) {
+        return parts
+          .filter(function (part) {
+            return part !== null && part !== "";
+          })
+          .join(separator);
+      }
+
+      // The model label. `model` is nullable because `ctx.model` is
+      // `Model | undefined` (§3), so a row with no model is a row, not an error.
+      function modelLabel(harness) {
+        if (harness === null || harness.model === null || harness.model === undefined) return "";
+        return harness.model.provider + "/" + harness.model.id;
+      }
+
+      function basename(cwd) {
+        var parts = String(cwd).split("/");
+        return parts[parts.length - 1] === "" ? cwd : parts[parts.length - 1];
+      }
+
+      // --- The rail (§3: one row per harness, with live state and the model) ---
+
+      function chip(text, className) {
+        return span("chip " + className, text);
+      }
+
+      function stateChips(harness) {
+        var chips = el("span", "chips");
+        chips.appendChild(harness.idle ? chip("idle", "idle") : chip("run", "run"));
+        if (harness.pending) chips.appendChild(chip("queued", "queued"));
+        // §7: `blocked` is visible here and answerable only at the desk. There is
+        // deliberately no control for it anywhere on this page.
+        if (harness.blocked) chips.appendChild(chip("blocked", "blocked"));
+        return chips;
+      }
+
+      function renderRail(harnesses) {
+        clear(elements.rail);
+        for (var index = 0; index < harnesses.length; index += 1) {
+          var harness = harnesses[index];
+          var selected = harness.id === state.harnessId;
+          var row = el("div", "row" + (selected ? " sel" : ""));
+          row.appendChild(span("mark", selected ? "›" : ""));
+          row.appendChild(span("cell", harness.id));
+          row.appendChild(span("cell cwd", basename(harness.cwd)));
+          row.appendChild(span("cell subtle", modelLabel(harness)));
+          row.appendChild(stateChips(harness));
+          var abort = el("button", "abort", "Abort");
+          abort.type = "button";
+          abort.title = "POST /api/harness/" + harness.id + "/abort";
+          abort.addEventListener(
+            "click",
+            (function (id) {
+              return function (event) {
+                // One row's Abort aborts that row, whatever the selection is.
+                event.stopPropagation();
+                abortHarness(id);
+              };
+            })(harness.id),
+          );
+          row.appendChild(abort);
+          row.addEventListener(
+            "click",
+            (function (id) {
+              return function () {
+                selectHarness(id);
+              };
+            })(harness.id),
+          );
+          elements.rail.appendChild(row);
+        }
+      }
+
+      // --- The header: the harness panel ---
+
+      function renderHeader(harness) {
+        clear(elements.headerLine1);
+        clear(elements.headerLine2);
+        elements.headerLine1.appendChild(span("accent", "pi-to-go"));
+        if (harness === null) {
+          elements.headerLine1.appendChild(span("cwd", "  no harness selected"));
+          return;
+        }
+        elements.headerLine1.appendChild(span("accent", " · " + harness.id));
+        elements.headerLine1.appendChild(span("cwd", " · " + harness.cwd));
+        var model = modelLabel(harness);
+        if (model !== "") elements.headerLine1.appendChild(span("subtle", " · " + model));
+        if (harness.thinking !== null && harness.thinking !== undefined) {
+          elements.headerLine1.appendChild(span("subtle", " · " + harness.thinking));
+        }
+        // §6: `idle` flips at `agent_start`/`agent_settled`, so "Working…" is the
+        // harness not being idle. `pending` is pi's own queue.
+        if (!harness.idle) elements.headerLine2.appendChild(span("accent", "● Working…"));
+        if (harness.pending) elements.headerLine2.appendChild(span("subtle", " · queued"));
+        if (harness.blocked) elements.headerLine2.appendChild(span("blocked", " · blocked"));
+        elements.headerLine2.appendChild(span("clients", " · " + clientPhrase(state.clients)));
+      }
+
+      // §6: the client segment is omitted at zero clients; the footer never says
+      // `0 clients connected`. The count is the hub's `clients` from `/api/health`:
+      // §6's per-harness count is pushed hub→bridge and never reaches HTTP.
+      function clientPhrase(count) {
+        if (count <= 0) return "";
+        return String(count) + (count === 1 ? " client connected" : " clients connected");
+      }
+
+      function renderFooter(harness) {
+        clear(elements.footer);
+        var parts = ["pi-to-go"];
+        if (harness !== null) parts.push("id: " + harness.id);
+        // The url the page reached the hub on, which is the origin the hub answers.
+        parts.push("url: " + window.location.host);
+        var clients = clientPhrase(state.clients);
+        if (clients !== "") parts.push(clients);
+        elements.footer.textContent = join(parts, " | ");
+      }
+
+      // --- The chat: history turns first, then the live turns (§3's client sequence) ---
+
+      function turnNode(turn) {
+        var node = el("div", "turn");
+        if (turn.userText !== "") node.appendChild(el("div", "user", turn.userText));
+        if (turn.assistantText !== "") node.appendChild(el("div", "asst", turn.assistantText));
+        for (var index = 0; index < turn.tools.length; index += 1) {
+          var tool = turn.tools[index];
+          var row = el("div", "tool");
+          row.appendChild(document.createTextNode(tool.name));
+          row.appendChild(span("chip " + tool.state, " " + tool.state));
+          node.appendChild(row);
+        }
+        // Null prints nothing (§3).
+        if (turn.stopped !== null && turn.stopped !== undefined) {
+          node.appendChild(el("div", "stop", "· stopped: " + turn.stopped));
+        }
+        return node;
+      }
+
+      function renderChat() {
+        var turns = state.history.concat(state.live);
+        var wasAtBottom = state.atBottom;
+        clear(elements.chat);
+        for (var index = 0; index < turns.length; index += 1) {
+          elements.chat.appendChild(turnNode(turns[index]));
+        }
+        var harness = state.harness;
+        if (harness !== null) {
+          if (!harness.idle) {
+            elements.chat.appendChild(el("div", "spin", "● Working…"));
+          } else if (harness.pending) {
+            elements.chat.appendChild(el("div", "spin queued", "· queued"));
+          }
+        }
+        // A render that lands at the bottom keeps following the stream; a render while
+        // the reader is scrolled up leaves the reader where they are.
+        state.atBottom = wasAtBottom;
+        follow();
+      }
+
+      // --- The reducer (§3 frames) ---
+
+      function newTurn() {
+        return {
+          id: "",
+          userText: "",
+          assistantText: "",
+          tools: [],
+          stopped: null,
+          open: true,
+        };
+      }
+
+      // `delta.text` is the cumulative assistant text of the in-flight message, not a
+      // chunk (§3's `message_update` row), so a delta REPLACES the open turn's text and
+      // never appends. Appending would print the turn's text n times over.
+      //
+      // A stream opened mid-turn carries a `delta` or `tool` before any `turn_start`
+      // (§3: the stream carries no history), so the open turn is created here too —
+      // §3's accepted window, not a protocol gap.
+      function openTurnOf(next) {
+        var live = next.live;
+        for (var index = live.length - 1; index >= 0; index -= 1) {
+          if (live[index].open === true) return index;
+        }
+        live.push(newTurn());
+        return live.length - 1;
+      }
+
+      function replaceAt(list, index, value) {
+        var copy = list.slice();
+        copy[index] = value;
+        return copy;
+      }
+
+      /**
+       * The reducer. `applyFrame` returns a new state and touches no DOM, so the
+       * frames' semantics live in one place and rendering stays a separate step.
+       */
+      function applyFrame(current, frame) {
+        var next = Object.assign({}, current, { lastFrameAt: Date.now() });
+        if (frame.type === "state") {
+          // `{ type, at, payload }`: the payload is the whole harness object, re-
+          // announced every keepalive tick from live `ctx` reads (§3, §5).
+          next.harness = frame.payload;
+          return next;
+        }
+        if (frame.type === "turn_start") {
+          next.live = current.live.concat([newTurn()]);
+          return next;
+        }
+        if (frame.type === "delta") {
+          var deltaIndex = openTurnOf(next);
+          var deltaTurn = Object.assign({}, next.live[deltaIndex], {
+            assistantText: frame.text,
+          });
+          next.live = replaceAt(next.live, deltaIndex, deltaTurn);
+          return next;
+        }
+        if (frame.type === "tool") {
+          var toolIndex = openTurnOf(next);
+          var toolTurn = Object.assign({}, next.live[toolIndex]);
+          toolTurn.tools = toolTurn.tools.concat([
+            {
+              toolCallId: frame.toolCallId,
+              name: frame.name,
+              state: frame.state,
+            },
+          ]);
+          next.live = replaceAt(next.live, toolIndex, toolTurn);
+          return next;
+        }
+        if (frame.type === "turn_end") {
+          var closing = openTurnOf(next);
+          // `turn_end` carries the turn's id. `stopped` reaches the stream from
+          // `AssistantMessage.stopReason` (§3); the frame declared in wire.ts carries
+          // `id` only, so a missing value is read as null and prints nothing.
+          var closed = Object.assign({}, next.live[closing], {
+            id: frame.id,
+            stopped: typeof frame.stopped === "string" ? frame.stopped : null,
+            open: false,
+          });
+          next.live = replaceAt(next.live, closing, closed);
+          next.openTurn = null;
+          return next;
+        }
+        // §5: the bridge never emits a keepalive; the hub's ticker is the only source.
+        // It is the heartbeat the watchdog reads, and it renders nothing.
+        return next;
+      }
+
+      function applyAndRender(frame) {
+        state = applyFrame(state, frame);
+        renderChat();
+        renderHeader(state.harness);
+        renderFooter(state.harness);
+        renderRail(state.harnesses);
+        // §4 + §7: the hint follows `blocked`; Send is never disabled.
+        elements.hint.hidden = !(state.harness !== null && state.harness.blocked === true);
+      }
+
+      // --- The stream (§3: no replay, no cursors, refresh-only recovery) ---
+
+      function closeStream() {
+        if (state.source !== null) {
+          state.source.close();
+          state.source = null;
+        }
+      }
+
+      function openStream(id) {
+        closeStream();
+        state.lastFrameAt = Date.now();
+        state.source = new EventSource("/api/harness/" + id + "/stream");
+        state.source.onmessage = function (event) {
+          var frame;
+          try {
+            frame = JSON.parse(event.data);
+          } catch (error) {
+            say("unparseable frame: " + String(error));
+            return;
+          }
+          applyAndRender(frame);
+        };
+        // §3: nothing reconnects on its own here. A dropped frame is invisible until
+        // refresh, so the message names refresh as the recovery.
+        state.source.onerror = function () {
+          say("stream closed for " + id + ": refresh the page to resync (§3)");
+        };
+      }
+
+      // --- Selection: history once, then the stream (§3) ---
+
+      function selectHarness(id) {
+        state.harnessId = id;
+        state.history = [];
+        state.live = [];
+        state.openTurn = null;
+        state.atBottom = true;
+        state.harness = findHarness(id);
+        renderRail(state.harnesses);
+        renderHeader(state.harness);
+        renderFooter(state.harness);
+        say("selected " + id);
+        fetch("/api/harness/" + id + "/history")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            state.history = answer.turns ?? [];
+            renderChat();
+            openStream(id);
+          })
+          .catch(function (error) {
+            say("history failed: " + String(error));
+          });
+      }
+
+      function findHarness(id) {
+        for (var index = 0; index < state.harnesses.length; index += 1) {
+          if (state.harnesses[index].id === id) return state.harnesses[index];
+        }
+        return null;
+      }
+
+      // §7: the hub accepts only `Content-Type: application/json` POSTs, and the
+      // browser supplies `Origin` itself on a same-origin fetch. The hub's guards
+      // (Origin, Content-Type, the 64 KiB ceiling) all sit hub-side: this function
+      // sends the same bodies the accepted page sent.
       function post(path, body) {
         return fetch(path, {
           method: "POST",
@@ -86,114 +662,106 @@
           });
       }
 
-      function closeStream() {
-        if (source !== null) {
-          source.close();
-          source = null;
+      function abortHarness(id) {
+        if (id === null || id === undefined) {
+          say("pick a harness row first");
+          return;
         }
+        post("/api/harness/" + id + "/abort", {});
       }
 
-      function openStream(id) {
-        closeStream();
-        elements.stream.textContent = "-";
-        lastFrameAt = Date.now();
-        source = new EventSource("/api/harness/" + id + "/stream");
-        source.onmessage = function (event) {
-          lastFrameAt = Date.now();
-          appendFrame(event.data);
-        };
-        source.onerror = function () {
-          say("stream closed for " + id + ": refresh the page to resync (§3)");
-        };
+      // §4: `auto` is always delivered as `steer`, and a chat sent while `blocked` is
+      // queued, never rejected — so Send stays enabled during a run and during a dialog.
+      function send() {
+        if (state.harnessId === null) {
+          say("pick a harness row first");
+          return;
+        }
+        var text = elements.prompt.value;
+        elements.prompt.value = "";
+        post("/api/harness/" + state.harnessId + "/chat", { type: "auto", message: text });
       }
 
-      function selectHarness(id) {
-        harnessId = id;
-        say("selected " + id);
-        // Client sequence §3: read history once, then open the stream.
-        fetch("/api/harness/" + id + "/history")
+      // Auto-follow: the chat sticks to the bottom only when the reader is already
+      // there, so a live delta never yanks a reader who scrolled up to re-read.
+      function follow() {
+        if (state.atBottom) elements.chat.scrollTop = elements.chat.scrollHeight;
+      }
+
+      elements.chat.addEventListener("scroll", function () {
+        var node = elements.chat;
+        state.atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+      });
+
+      // --- Discovery: the rail, kept live by a poll (§3's `GET /api/harnesses`) ---
+
+      function renderSelected(harnesses) {
+        if (state.harnessId === null) return;
+        var harness = findHarness(state.harnessId);
+        if (harness === null) return;
+        state.harness = harness;
+        renderHeader(harness);
+        renderFooter(harness);
+        elements.hint.hidden = harness.blocked !== true;
+      }
+
+      function listHarnesses() {
+        return fetch("/api/harnesses")
           .then(function (response) {
             return response.json();
           })
           .then(function (answer) {
-            show(elements.history, answer);
-            openStream(id);
-          })
-          .catch(function (error) {
-            say("history failed: " + String(error));
-          });
-        listHarnesses(id);
-      }
-
-      function rowFor(harness) {
-        var row = document.createElement("li");
-        row.textContent =
-          harness.id +
-          "  " +
-          harness.cwd +
-          "  idle=" +
-          String(harness.idle) +
-          " pending=" +
-          String(harness.pending) +
-          " blocked=" +
-          String(harness.blocked);
-        row.addEventListener("click", function () {
-          selectHarness(harness.id);
-        });
-        return row;
-      }
-
-      function listHarnesses(selected) {
-        fetch("/api/harnesses")
-          .then(function (response) {
-            return response.json();
-          })
-          .then(function (answer) {
-            elements.harnesses.textContent = "";
-            for (var index = 0; index < answer.harnesses.length; index += 1) {
-              var harness = answer.harnesses[index];
-              elements.harnesses.appendChild(rowFor(harness));
-              if (harness.id === selected) show(elements.selected, harness);
-            }
+            state.harnesses = answer.harnesses ?? [];
+            renderRail(state.harnesses);
+            renderSelected(state.harnesses);
           })
           .catch(function (error) {
             say("harness list failed: " + String(error));
           });
       }
 
-      document.getElementById("refresh").addEventListener("click", function () {
-        listHarnesses(harnessId);
-      });
+      // The client count the header and footer print lives in `/api/health` (§6's
+      // per-harness push never reaches HTTP), so the same poll refreshes it.
+      function listHealth() {
+        return fetch("/api/health")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            state.clients = answer.clients ?? 0;
+            renderFooter(state.harness);
+          })
+          .catch(function () {
+            // A health read that fails says nothing: the rail is the live surface.
+          });
+      }
 
-      document.getElementById("send").addEventListener("click", function (event) {
+      function pollRail() {
+        void listHarnesses();
+        void listHealth();
+      }
+
+      document.getElementById("form").addEventListener("submit", function (event) {
         event.preventDefault();
-        if (harnessId === null) {
-          say("pick a harness row first");
-          return;
-        }
-        var text = elements.message.value;
-        elements.message.value = "";
-        post("/api/harness/" + harnessId + "/chat", { type: "auto", message: text });
-      });
-
-      document.getElementById("abort").addEventListener("click", function () {
-        if (harnessId === null) {
-          say("pick a harness row first");
-          return;
-        }
-        post("/api/harness/" + harnessId + "/abort", {});
+        send();
       });
 
       document.addEventListener("visibilitychange", function () {
-        if (document.visibilityState !== "visible" || harnessId === null) return;
-        var silence = Date.now() - lastFrameAt;
+        if (document.visibilityState !== "visible" || state.harnessId === null) return;
+        var silence = Date.now() - state.lastFrameAt;
         if (silence > WATCHDOG_MULTIPLIER * KEEPALIVE_MS) {
           say("no frame for " + String(silence) + "ms: reopening the stream (§3)");
-          openStream(harnessId);
+          openStream(state.harnessId);
         }
       });
 
+      renderRail([]);
+      renderHeader(null);
+      renderFooter(null);
+      renderChat();
       listHarnesses();
+      listHealth();
+      setInterval(pollRail, RAIL_POLL_MS);
     </script>
   </body>
 </html>

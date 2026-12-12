@@ -15,6 +15,12 @@ asked for. Two tiers: scan for quick passes, audit for full reviews.
 - Quote from the artifact before citing it. Never review from memory or from
   general repo familiarity.
 - Every finding carries a location: line number, section, or symbol.
+- A negative claim — something is absent, missing, never sent, not handled —
+  carries the search that failed to find it. Unsearched absence is memory, not
+  a finding.
+- Every sentence that asserts something about the artifact is a finding,
+  supporting observations included. A claim without a location is labeled
+  asserted, never stated flatly.
 
 ## Claim classes
 

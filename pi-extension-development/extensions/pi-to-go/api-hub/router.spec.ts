@@ -485,6 +485,28 @@ async function chatOrigins(env: Hub, socket: TestSocket, origins: string[]): Pro
   return [res.status ?? -1, ...(await chatOrigins(env, socket, origins.slice(1)))];
 }
 
+/**
+ * The Origin guard's verdict for one `Origin` value, read from the guard the body
+ * dies at: `message` is not a string, so a request that clears the Origin guard is
+ * refused by the body guard and one that fails it is refused by the Origin guard
+ * itself. Nothing is forwarded to a bridge on either path, so no spec built on this
+ * can ever put a chat on a harness (§7).
+ */
+async function originVerdict(env: Hub, origin: string | undefined): Promise<string> {
+  const res = testResponse();
+  await env.router.handle(
+    testRequest({
+      url: "/api/harness/a1b2c3/chat",
+      method: "POST",
+      headers: { ...JSON_HEADERS, ...(origin === undefined ? {} : { origin }) },
+      body: JSON.stringify({ message: 7 }),
+    }),
+    res,
+  );
+  const failure = JSON.parse(res.bodies[0] ?? "") as { code?: string; error?: string };
+  return `${String(res.status)} ${String(failure.code)} ${String(failure.error)}`;
+}
+
 /** Chats with each delivery kind in sequence, each answered by its own reply. */
 async function chatsAccepted(env: Hub, socket: TestSocket, kinds: ChatType[]): Promise<number[]> {
   const kind = kinds[0];
@@ -576,6 +598,13 @@ async function answered(env: Hub, spec: ReqSpec, socket: TestSocket): Promise<Te
 }
 
 const JSON_HEADERS = { "content-type": "application/json" };
+
+/** The Origin guard passed: the answer comes from the body guard, and nothing forwarded. */
+const GUARD_PASSED = "400 invalid_command message must be a string";
+/** The Origin guard refused the request in its own words. */
+const GUARD_REFUSED = "400 invalid_command origin is not an api-hub origin";
+/** A host name with letters that carry case, the shape `os.hostname()` reports (§10). */
+const MIXED_CASE_HOST = "Mac-Pro.Local";
 
 // --- startup: order, refusals, chmod ----------------------------------------
 
@@ -1389,6 +1418,70 @@ test("an absent Origin is accepted; a foreign Origin is rejected; the hub's own 
   }
   const absent = await answered(env, chatSpec({}), socket);
   assert.equal(absent.status, 200);
+});
+
+test("the hub's own mixed-case name passes the Origin guard in every case (§7)", async () => {
+  const env = hub({ advertiseHost: MIXED_CASE_HOST });
+  bridge(env);
+  // A browser lowercases the `Origin` host, so the page loaded from
+  // `http://Mac-Pro.Local:4599` arrives as `http://mac-pro.local:4599`. Every
+  // spelling of the hub's own name is the hub's own origin (§7).
+  const own = [
+    "http://Mac-Pro.Local:4599",
+    "http://mac-pro.local:4599",
+    "http://MAC-PRO.LOCAL:4599",
+    "http://MaC-PrO.LoCaL:4599",
+    "http://mac-pro.local:4599/",
+  ];
+  const verdicts = await Promise.all(own.map(async (origin) => originVerdict(env, origin)));
+  assert.deepEqual(verdicts, [
+    GUARD_PASSED,
+    GUARD_PASSED,
+    GUARD_PASSED,
+    GUARD_PASSED,
+    GUARD_PASSED,
+  ]);
+  const absent = await originVerdict(env, undefined);
+  assert.equal(absent, GUARD_PASSED);
+});
+
+test("the bindAddress side of the Origin guard folds case as well (§7)", async () => {
+  const env = hub({ advertiseHost: MIXED_CASE_HOST, bindHost: "Desk-GW.Local" });
+  bridge(env);
+  const own = [
+    "http://Desk-GW.Local:4599",
+    "http://desk-gw.local:4599",
+    "http://DESK-GW.LOCAL:4599",
+    "http://Mac-Pro.Local:4599",
+    "http://mac-pro.local:4599",
+  ];
+  const verdicts = await Promise.all(own.map(async (origin) => originVerdict(env, origin)));
+  assert.deepEqual(verdicts, [
+    GUARD_PASSED,
+    GUARD_PASSED,
+    GUARD_PASSED,
+    GUARD_PASSED,
+    GUARD_PASSED,
+  ]);
+});
+
+test("a foreign Origin is refused in every case (§7)", async () => {
+  const env = hub({ advertiseHost: MIXED_CASE_HOST });
+  bridge(env);
+  const foreign = [
+    "http://Elsewhere.Local:4599",
+    "http://elsewhere.local:4599",
+    "http://ELSEWHERE.LOCAL:4599",
+    "http://mac-pro.local.example:4599",
+    "http://MAC-PRO.LOCAL:9999",
+    "null",
+    "",
+  ];
+  const verdicts = await Promise.all(foreign.map(async (origin) => originVerdict(env, origin)));
+  assert.deepEqual(
+    verdicts,
+    foreign.map(() => GUARD_REFUSED),
+  );
 });
 
 // --- SSE --------------------------------------------------------------------

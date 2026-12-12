@@ -647,8 +647,9 @@ stale footer never survives.
   bridge. A body with no ceiling is an allocation the client aims at the hub's heap.
 - Origin check on POST as defence in depth: a request whose `Origin` is absent is
   accepted, and any present `Origin` that is not one of the hub's own origins is
-  rejected. `advertiseHost:port` and `bindAddress:port` are both its own origins,
-  because §6 prints both addresses as usable URLs.
+  rejected, the host compared case-insensitively because browsers lowercase the
+  `Origin` host. `advertiseHost:port` and `bindAddress:port` are both its own
+  origins, because §6 prints both addresses as usable URLs.
 - DNS rebinding is accepted for the PoC: a page that can reach the bind address can
   rebind a hostname to it, become same-origin, and read history. Listed here so it
   is never discovered by surprise.

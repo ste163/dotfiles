@@ -117,7 +117,10 @@ checks only what it must.
   `invalid_command`. Absence defaults, presence validates.
 - `Origin`: a request with no `Origin` is accepted, and any `Origin` that is not
   one of the hub's own origins (`advertiseHost:port` and `bindAddress:port`) is
-  rejected. There are no CORS headers at all, on purpose.
+  rejected. The hostname comparison is case-insensitive, because a browser
+  lowercases the `Origin` host: a page loaded from
+  `http://Sams-MacBook-Pro.local:45199` sends `http://sams-macbook-pro.local:45199`
+  and that is the hub's own origin. There are no CORS headers at all, on purpose.
 - Size: a body over 64 KiB is never accumulated. The read stops at the ceiling, the
   request is destroyed, and the answer is 413 `invalid_command`. Nothing is
   forwarded, and an unbounded body never becomes an allocation in the hub's heap.
