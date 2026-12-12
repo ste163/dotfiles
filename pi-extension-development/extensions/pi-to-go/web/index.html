@@ -159,6 +159,10 @@
       #composer form {
         display: grid;
         grid-template-columns: 1fr auto;
+        /* Stretch (the grid default) dragged the button to the textarea's height as the
+           box grew. It keeps its own height and sits on the composer's bottom edge, so
+           it stays put while the box grows upward. */
+        align-items: end;
         gap: 0.5em;
         padding: 0.4em 0.6em;
       }
@@ -667,6 +671,16 @@
 
       // --- Selection: history once, then the stream ---
 
+      // A page with a harness to watch should not open asking the reader to pick one:
+      // the first harness in discovery order is selected when nothing is selected, and
+      // again when the selected one disappears. A selection the reader made is never
+      // taken away while it is still in the list.
+      function autoSelect() {
+        if (state.harnessId !== null && findHarness(state.harnessId) !== null) return;
+        if (state.harnesses.length === 0) return;
+        selectHarness(state.harnesses[0].id);
+      }
+
       function selectHarness(id) {
         state.harnessId = id;
         state.history = [];
@@ -774,6 +788,7 @@
             state.harnesses = answer.harnesses ?? [];
             renderRail(state.harnesses);
             renderSelected(state.harnesses);
+            autoSelect();
           })
           .catch(function (error) {
             say("harness list failed: " + String(error));

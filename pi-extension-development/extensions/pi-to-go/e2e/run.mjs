@@ -646,7 +646,7 @@ const renderedText = (node) =>
 const stubResponse = (body) => ({ ok: true, json: () => Promise.resolve(body) });
 
 /** The stubbed browser the page's script runs against: DOM, location, fetch, EventSource. */
-const stubPageWorld = () => {
+const stubPageWorld = (options = {}) => {
   const ids = [
     "rail",
     "chat",
@@ -659,6 +659,8 @@ const stubPageWorld = () => {
     "form",
   ];
   const byId = new Map(ids.map((id) => [id, stubNode(id)]));
+  /** Every stream the page opened, in order. */
+  const eventSources = [];
   const document = {
     createElement: (name) => stubNode(name),
     createTextNode: (text) => ({
@@ -676,20 +678,28 @@ const stubPageWorld = () => {
   };
   const window = { location: { host: "scratch.test:45199" } };
   const response = stubResponse;
-  const fetchStub = (path) =>
-    Promise.resolve(
-      String(path).includes("health")
-        ? response({
-            protocol: PROTOCOL_TAG,
-            uptime: 0,
-            bindAddress: "scratch.test",
-            advertisedName: "scratch.test",
-            bridges: 0,
-            clients: 0,
-            drops: 0,
-          })
-        : response({ protocol: PROTOCOL_TAG, harnesses: [] }),
+  /** Every path the page fetched, so a leg can assert what it asked for. */
+  const fetches = [];
+  const fetchStub = (path) => {
+    fetches.push(String(path));
+    if (String(path).includes("health")) {
+      return Promise.resolve(
+        response({
+          protocol: PROTOCOL_TAG,
+          uptime: 0,
+          bindAddress: "scratch.test",
+          advertisedName: "scratch.test",
+          bridges: 0,
+          clients: 0,
+          drops: 0,
+        }),
+      );
+    }
+    if (String(path).includes("/history")) return Promise.resolve(response({ turns: [] }));
+    return Promise.resolve(
+      response({ protocol: PROTOCOL_TAG, harnesses: options.harnesses ?? [] }),
     );
+  };
   const context = createContext(undefined);
   Object.assign(context, {
     document,
@@ -698,6 +708,7 @@ const stubPageWorld = () => {
     EventSource: class ScratchEventSource {
       constructor(url) {
         this.url = url;
+        eventSources.push(String(url));
       }
       close() {}
     },
@@ -705,7 +716,7 @@ const stubPageWorld = () => {
     setTimeout: () => 0,
     console: { log: () => {}, error: () => {}, warn: () => {} },
   });
-  return { context, byId };
+  return { context, byId, fetches, eventSources };
 };
 
 /**
@@ -772,6 +783,48 @@ const pageReducerFacts = async (served) => {
     reqId: turn.reqId,
     open: turn.open,
     assistantText: turn.assistantText,
+  };
+};
+
+/**
+ * Open the served page against a stubbed world holding two harnesses and nothing
+ * selected, then report what the page did by itself: the harness it adopted, the
+ * history it read and the stream it opened.
+ */
+const pageAutoSelectFacts = async (served) => {
+  const script = pageScriptOf(served);
+  if (script === null) failLoudly("the served page carries no inline script to exercise");
+  const harnesses = [
+    {
+      id: "aaaaaa",
+      cwd: "/repo/one",
+      model: { provider: "lan", id: "m" },
+      thinking: "high",
+      idle: true,
+      pending: false,
+      blocked: false,
+    },
+    {
+      id: "bbbbbb",
+      cwd: "/repo/two",
+      model: { provider: "lan", id: "m" },
+      thinking: "high",
+      idle: true,
+      pending: false,
+      blocked: false,
+    },
+  ];
+  const { context, fetches, eventSources } = stubPageWorld({ harnesses });
+  runInContext(script, context, { filename: "served-page-inline-script" });
+  // The page's discovery runs on load; one tick lets its promise chain settle.
+  await sleep(0);
+  await sleep(0);
+  return {
+    selected: context.state.harnessId,
+    historyFor: fetches.filter((path) => path.includes("/history")),
+    streams: eventSources,
+    firstId: harnesses[0].id,
+    secondId: harnesses[1].id,
   };
 };
 
@@ -1166,6 +1219,20 @@ const run = async () => {
       reducerFacts.stopped === "aborted" &&
       reducerFacts.open === false,
     `user(bridge,reqId) -> turn_start -> delta -> tool -> turn_end(aborted) in node:vm: user line ${JSON.stringify(reducerFacts.userTextBeforeDelta)} rendered with ${String(reducerFacts.asstRowsBeforeDelta)} assistant rows before any delta; reducer touched no DOM across ${String(reducerFacts.appliedCounts.length)} applies (chat children ${JSON.stringify(reducerFacts.appliedCounts)} against ${String(reducerFacts.baseChildren)}); 1 turn row, ${String(reducerFacts.userRows)} user row (${String(reducerFacts.emptyUserRows)} empty), ${String(reducerFacts.blocks)} injected block${reducerFacts.reqId === undefined ? "" : ` reqId ${reducerFacts.reqId}`}, ${String(reducerFacts.toolRows)} tool row ${JSON.stringify(reducerFacts.toolText)}, stamp ${JSON.stringify(reducerFacts.stopText)}, turn.open ${String(reducerFacts.open)}`,
+  );
+
+  // The page adopts a harness by itself: with two on offer and nothing selected, the
+  // first in discovery order is selected, its history read and its stream opened, and
+  // the second is left alone. No click, no query string.
+  const autoSelect = await pageAutoSelectFacts(served);
+  check(
+    "0-page-selects-the-first-harness-by-itself",
+    autoSelect.selected === autoSelect.firstId &&
+      autoSelect.historyFor.length === 1 &&
+      autoSelect.historyFor[0].includes(autoSelect.firstId) &&
+      autoSelect.streams.length === 1 &&
+      autoSelect.streams[0].endsWith(`/api/harness/${autoSelect.firstId}/stream`),
+    `page opened with two harnesses: selected ${JSON.stringify(autoSelect.selected)} (first is ${JSON.stringify(autoSelect.firstId)}, second ${JSON.stringify(autoSelect.secondId)}), history read ${JSON.stringify(autoSelect.historyFor)}, streams opened ${JSON.stringify(autoSelect.streams)}`,
   );
 
   // --- two real bridged rpc harnesses ---
