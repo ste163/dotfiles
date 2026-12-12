@@ -68,8 +68,8 @@ failure the user reports is ordinary follow-up work, not a plan step.
 
 - No real disk I/O, no `process.chdir`, no temp directories. Anything that
 touches the filesystem or other external state must accept its dependencies
-as injectable parameters (see `PlanModeDeps` in
-pi-extension-development/extensions/plan-mode/deps.ts for the pattern).
+as injectable parameters (see `FilePathRulesDeps` in
+pi-extension-development/extensions/file-path-rules/deps.ts for the pattern).
 Tests must be deterministic and leave nothing behind on disk.
 - No loops with `await` inside unless genuinely sequential. Independent
 iterations use `Promise.all`; dependent ones use recursion. Do not disable

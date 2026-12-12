@@ -114,7 +114,7 @@ export interface AgentCounts {
 }
 
 /**
- * Footer rows in the repo's hooks/plan-mode format: accent label, colon,
+ * Footer rows in the repo's hooks format: accent label, colon,
  * colored state. Label and running count are accent, a done count is
  * dim; `error` stays reserved because this extension reports no failure
  * state. Pure: same counts in, same colored parts out.
