@@ -193,6 +193,32 @@ test("a protocol mismatch is refused, logged, and the socket is destroyed", () =
   assert.match(watch.logs[0] ?? "", /reported 99/);
 });
 
+test('the pre-C11 protocol tag "1" is refused on the "2" hub and never published (C11 ruling 4)', () => {
+  const watch = spy();
+  const registryUnderTest = registry(watch);
+  assert.equal(PROTOCOL, "2", "the hub's own tag moved with the frame set (§2, §10)");
+  const socket = testSocket();
+  registryUnderTest.attach(socket);
+  socket.emit(`${registerLine({ protocol: "1", id: "oldh01" })}\n`);
+  assert.deepEqual(registryUnderTest.harnesses(), []);
+  assert.equal(registryUnderTest.bridges(), 0);
+  assert.equal(registryUnderTest.harness("oldh01"), null, "the harness never appears in discovery");
+  assert.equal(socket.destroyed, 1, "the socket is closed, not kept");
+  assert.deepEqual(socket.written, [], "no welcome is written to a refused bridge");
+  assert.match(watch.logs[0] ?? "", /reported 1, hub protocol is 2 — registration refused/);
+  // The same hub publishes a "2" bridge on the very next socket.
+  const current = testSocket();
+  registryUnderTest.attach(current);
+  current.emit(`${registerLine({ id: "newh02" })}\n`);
+  assert.equal(registryUnderTest.bridges(), 1);
+  assert.deepEqual(registryUnderTest.harness("newh02"), harness, "published at register (§3)");
+  assert.deepEqual(
+    registryUnderTest.harnesses().map((row) => row.cwd),
+    [harness.cwd],
+    "the refused bridge contributes no row",
+  );
+});
+
 test("a socket close prunes its row and reports the id that left the table", () => {
   const watch = spy();
   const registryUnderTest = registry(watch);
@@ -276,14 +302,87 @@ test("bridge frames fan out to that harness's subscribers only", () => {
   socketB.emit(`${JSON.stringify({ type: "delta", at: 5, text: "for B only" })}\n`);
   assert.deepEqual(framesA, []);
   socketA.emit(
-    `${JSON.stringify({ type: "turn_start", at: 1 })}\n${JSON.stringify({ type: "delta", at: 2, text: "cumulative" })}\n${JSON.stringify({ type: "tool", at: 3, toolCallId: "tc-1", name: "read", state: "ok" })}\n${JSON.stringify({ type: "turn_end", at: 4, id: "turn-1" })}\n`,
+    `${JSON.stringify({ type: "turn_start", at: 1 })}\n${JSON.stringify({ type: "delta", at: 2, text: "cumulative" })}\n${JSON.stringify({ type: "tool", at: 3, toolCallId: "tc-1", name: "read", state: "ok" })}\n${JSON.stringify({ type: "turn_end", at: 4, id: "turn-1", stopped: "stop" })}\n`,
   );
   assert.deepEqual(framesA, [
     { type: "turn_start", at: 1 },
     { type: "delta", at: 2, text: "cumulative" },
     { type: "tool", at: 3, toolCallId: "tc-1", name: "read", state: "ok" },
-    { type: "turn_end", at: 4, id: "turn-1" },
+    { type: "turn_end", at: 4, id: "turn-1", stopped: "stop" },
   ]);
+});
+
+test("a user line fans out as a user frame carrying origin and reqId, unchanged (§3, C11)", () => {
+  const watch = spy();
+  const registryUnderTest = registry(watch, [21]);
+  const socket = testSocket();
+  registryUnderTest.attach(socket);
+  socket.emit(`${registerLine()}\n`);
+  const frames: Frame[] = [];
+  registryUnderTest.subscribe(harness.id, framesInto(frames));
+  socket.emit(
+    `${JSON.stringify({ type: "user", at: 21, text: "page send", origin: "bridge", reqId: "r5" })}\n`,
+  );
+  socket.emit(`${JSON.stringify({ type: "user", at: 21, text: "desk type", origin: "local" })}\n`);
+  assert.deepEqual(frames, [
+    { type: "user", at: 21, text: "page send", origin: "bridge", reqId: "r5" },
+    { type: "user", at: 21, text: "desk type", origin: "local" },
+  ]);
+  assert.deepEqual(watch.logs, [], "a valid user line says nothing: it is forwarded");
+});
+
+test("user lines are never coalesced and never reordered: their order reaches every subscriber (C11)", () => {
+  const watch = spy();
+  const registryUnderTest = registry(watch, [1]);
+  const socket = testSocket();
+  registryUnderTest.attach(socket);
+  socket.emit(`${registerLine()}\n`);
+  const frames: Frame[] = [];
+  const other: Frame[] = [];
+  registryUnderTest.subscribe(harness.id, framesInto(frames));
+  registryUnderTest.subscribe(harness.id, framesInto(other));
+  socket.emit(
+    [
+      { type: "user", at: 1, text: "first", origin: "bridge", reqId: "r1" },
+      { type: "delta", at: 2, text: "assistant text" },
+      { type: "user", at: 3, text: "second", origin: "bridge", reqId: "r2" },
+      { type: "delta", at: 4, text: "assistant text more" },
+      { type: "user", at: 5, text: "third", origin: "local" },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n") + "\n",
+  );
+  const types = frames.map((frame) => frame.type);
+  assert.deepEqual(types, ["user", "delta", "user", "delta", "user"]);
+  assert.equal(
+    frames.filter((frame) => frame.type === "user").length,
+    3,
+    "three user lines in, three user frames out: nothing merged",
+  );
+  assert.deepEqual(
+    other.map((frame) => frame.type),
+    types,
+    "both subscribers see the same order",
+  );
+});
+
+test("a malformed user line is logged and never reaches a client stream (C11 wire validation)", () => {
+  const watch = spy();
+  const registryUnderTest = registry(watch, [30]);
+  const socket = testSocket();
+  registryUnderTest.attach(socket);
+  socket.emit(`${registerLine()}\n`);
+  const frames: Frame[] = [];
+  registryUnderTest.subscribe(harness.id, framesInto(frames));
+  socket.emit(`${JSON.stringify({ type: "user", at: 30, text: "no origin" })}\n`);
+  socket.emit(`${JSON.stringify({ type: "user", at: "30", text: "bad at", origin: "local" })}\n`);
+  socket.emit(`${JSON.stringify({ type: "user", at: 30, origin: "local" })}\n`);
+  socket.emit(
+    `${JSON.stringify({ type: "user", at: 30, text: "local with reqId", origin: "local", reqId: "r9" })}\n`,
+  );
+  assert.deepEqual(frames, []);
+  assert.equal(watch.logs.length, 4);
+  assert.match(watch.logs[0] ?? "", /malformed user frame .*a1b2c3/);
 });
 
 test("the hub's keepalive ticker is the only source: a bridge-sent keepalive is ignored", () => {

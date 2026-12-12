@@ -413,6 +413,9 @@ interface WireLine {
   state?: string;
   payload?: Harness;
   harness?: Harness;
+  text?: string;
+  origin?: string;
+  stopped?: string | null;
 }
 
 interface Setup {
@@ -865,6 +868,111 @@ test("the tick respawns a hub that died after registration, and the bridge re-re
   assert.equal(s.armed(DEFAULTS.retryMs), 3, "registered: no further tick is armed");
 });
 
+// --- C11: the `user` frame's origin and reqId reach the bridge channel ---
+
+test("a forwarded chat's text is matched at pi's delivery point and reported as bridge with its reqId (C11 ruling 1)", async () => {
+  const s = await connectedHarness();
+  s.feed('{"type":"chat","reqId":"r21","kind":"steer","message":"Make it about mountains."}');
+  await s.fire("message_start", {
+    type: "message_start",
+    message: { role: "user", content: "Make it about mountains.", timestamp: 1_700_000_000_000 },
+  });
+  const users = s.lines().filter((line) => line.type === "user");
+  assert.deepEqual(
+    users.map((line) => ({ text: line.text, origin: line.origin, reqId: line.reqId })),
+    [{ text: "Make it about mountains.", origin: "bridge", reqId: "r21" }],
+  );
+});
+
+test("a message typed at the desk is reported as local and carries no reqId (C11 ruling 2)", async () => {
+  const s = await connectedHarness();
+  await s.fire("message_start", {
+    type: "message_start",
+    message: { role: "user", content: "typed at the desk", timestamp: 1_700_000_000_000 },
+  });
+  assert.deepEqual(
+    s
+      .lines()
+      .filter((line) => line.type === "user")
+      .map((line) => ({
+        type: line.type,
+        text: line.text,
+        origin: line.origin,
+        reqId: line.reqId,
+      })),
+    [{ type: "user", text: "typed at the desk", origin: "local", reqId: undefined }],
+  );
+});
+
+test("message_start for the other roles the event fires for reaches the bridge channel as nothing (§3)", async () => {
+  const s = await connectedHarness();
+  await s.fire("message_start", {
+    type: "message_start",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "streaming" }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-opus-4-5",
+      stopReason: "pending",
+      timestamp: 1_700_000_000_000,
+    },
+  });
+  await s.fire("message_start", {
+    type: "message_start",
+    message: {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "read",
+      content: [{ type: "text", text: "result" }],
+      isError: false,
+      timestamp: 1_700_000_000_000,
+    },
+  });
+  assert.deepEqual(
+    s.lines().filter((line) => line.type === "user"),
+    [],
+  );
+});
+
+test("a bridge injection is consumed by its own delivery, so the same text typed at the desk is local (C11)", async () => {
+  const s = await connectedHarness();
+  s.feed('{"type":"chat","reqId":"r22","kind":"auto","message":"Say hello."}');
+  const userEvent = {
+    type: "message_start",
+    message: { role: "user", content: "Say hello.", timestamp: 1_700_000_000_000 },
+  };
+  await s.fire("message_start", userEvent);
+  await s.fire("message_start", userEvent);
+  const origins = s
+    .lines()
+    .filter((line) => line.type === "user")
+    .map((line) => line.origin);
+  assert.deepEqual(origins, ["bridge", "local"]);
+});
+
+test("turn_end reaches the bridge channel carrying stopped (§3, C11 ruling 3)", async () => {
+  const s = await connectedHarness();
+  await s.fire("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+  await s.fire("turn_end", {
+    type: "turn_end",
+    turnIndex: 0,
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-opus-4-5",
+      stopReason: "aborted",
+      timestamp: 1_700_000_000_000,
+    },
+    toolResults: [],
+    messageEntryId: "entry-9",
+  });
+  const end = s.lines().find((line) => line.type === "turn_end");
+  assert.deepEqual({ id: end?.id, stopped: end?.stopped }, { id: "entry-9", stopped: "aborted" });
+});
+
 // --- §11: delivery paths and blocked ---
 
 test("chat delivers auto and steer as steer and followUp as followUp, echoing reqId (§4)", async () => {
@@ -973,11 +1081,33 @@ test("every row of the §3 mapping table reaches the bridge channel", async () =
     type: "turn_end",
     turn: 1,
     messageEntryId: "a1",
-    assistantMessage: {},
+    // `turn_end` reads the assistant message for `stopped` (§3, C11 ruling 3).
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-opus-4-5",
+      stopReason: "toolUse",
+      timestamp: 1_700_000_000_000,
+    },
     toolResults: [],
   });
   await s.fire("agent_end", { type: "agent_end", messages: [] });
-  await s.fire("message_start");
+  // `message_start` now reads its payload: the row emits a `user` frame for role
+  // `user` and nothing for the roles this fixture carries (§3 mapping table, C11).
+  await s.fire("message_start", {
+    type: "message_start",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "streaming" }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-opus-4-5",
+      stopReason: "pending",
+      timestamp: 1_700_000_000_000,
+    },
+  });
   await s.fire("message_end");
   await s.fire("tool_execution_update");
   const tail = s.lines().slice(before);

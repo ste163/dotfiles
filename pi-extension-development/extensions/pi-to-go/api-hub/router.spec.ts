@@ -410,13 +410,13 @@ const turn = {
   stopped: null,
 };
 
-const registerLine = (over?: { id?: string; harness?: Harness }): string =>
+const registerLine = (over?: { id?: string; harness?: Harness; protocol?: string }): string =>
   JSON.stringify({
     type: "register",
     id: over?.id ?? harness.id,
     pid: 4242,
     cwd: harness.cwd,
-    protocol: PROTOCOL,
+    protocol: over?.protocol ?? PROTOCOL,
     harness: over?.harness ?? harness,
     reqId: "r0",
   });
@@ -574,7 +574,10 @@ function hub(over: Partial<PiToGoConfig> = {}, options: FakeOptions = {}): Hub {
 }
 
 /** Connect a bridge and register it. */
-function bridge(env: Hub, over?: { id?: string; harness?: Harness }): TestSocket {
+function bridge(
+  env: Hub,
+  over?: { id?: string; harness?: Harness; protocol?: string },
+): TestSocket {
   const socket = testSocket();
   env.registry.attach(socket);
   socket.emit(`${registerLine(over)}\n`);
@@ -1508,6 +1511,64 @@ test("a stream flushes headers, then opens with the cached state frame, with no 
     false,
   );
   assert.deepEqual(sentLines(socket).slice(-1), [{ type: "clients", count: 1 }]);
+});
+
+test("a bridge user line reaches the client stream as a user frame, in order with the deltas (C11)", async () => {
+  const env = hub();
+  const socket = bridge(env);
+  const res = get(env, "/api/harness/a1b2c3/stream");
+  await flush();
+  assert.equal(framesOf(res)[0]?.type, "state", "the cached state frame opens the stream (§3)");
+  socket.emit(
+    [
+      { type: "user", at: 11, text: "page send", origin: "bridge", reqId: "r5" },
+      { type: "delta", at: 12, text: "assistant text" },
+      { type: "turn_end", at: 13, id: "entry-1", stopped: "aborted" },
+      { type: "user", at: 14, text: "desk type", origin: "local" },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n") + "\n",
+  );
+  assert.deepEqual(framesOf(res).slice(1), [
+    { type: "user", at: 11, text: "page send", origin: "bridge", reqId: "r5" },
+    { type: "delta", at: 12, text: "assistant text" },
+    { type: "turn_end", at: 13, id: "entry-1", stopped: "aborted" },
+    { type: "user", at: 14, text: "desk type", origin: "local" },
+  ]);
+  assert.deepEqual(env.logs, [], "forwarded frames say nothing: no coalescing, no re-stamping");
+});
+
+test("a malformed user line never reaches a client stream and is logged (C11 wire validation)", async () => {
+  const env = hub();
+  const socket = bridge(env);
+  const res = get(env, "/api/harness/a1b2c3/stream");
+  await flush();
+  const before = res.bodies.length;
+  socket.emit(`${JSON.stringify({ type: "user", at: 21, text: "no origin" })}\n`);
+  socket.emit(`${JSON.stringify({ type: "user", at: 22, origin: "local" })}\n`);
+  socket.emit(
+    `${JSON.stringify({ type: "user", at: 23, text: "bad reqId", origin: "bridge", reqId: 7 })}\n`,
+  );
+  assert.equal(res.bodies.length, before, "nothing was written to the stream");
+  assert.equal(env.logs.filter((line) => line.includes("malformed user frame")).length, 3);
+});
+
+test("the pre-C11 protocol tag is refused at the hub surface: no row, logged, socket closed (C11 ruling 4)", async () => {
+  const env = hub();
+  const refused = bridge(env, { id: "oldh01", protocol: "1" });
+  assert.equal(env.registry.bridges(), 0);
+  assert.equal(env.registry.harness("oldh01"), null);
+  assert.equal(refused.destroyed, 1, "the hub closes the socket of a refused bridge (§5)");
+  assert.deepEqual(refused.written, [], "no welcome reaches a refused bridge");
+  assert.match(env.logs.join("\n"), /reported 1, hub protocol is 2 — registration refused/);
+  // A "2" bridge on the same hub registers normally, and discovery shows only it.
+  const accepted = bridge(env, { id: "newh02" });
+  const listed = get(env, "/api/harnesses");
+  await flush();
+  const rows = JSON.parse(listed.bodies[0] ?? "{}") as { protocol?: string; harnesses?: unknown[] };
+  assert.equal(rows.protocol, "2", "the hub reports its own tag (§2, §10)");
+  assert.equal(accepted.destroyed, 0, "a protocol-2 bridge keeps its socket");
+  assert.equal(env.registry.bridges(), 1, "the refused bridge contributed no row (C11 ruling 4)");
 });
 
 test("a stream closes the moment its bridge disconnects", async () => {

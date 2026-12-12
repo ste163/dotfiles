@@ -55,8 +55,25 @@ end, { force = true })
 
 -- Enable treesitter highlighting for every buffer that has a parser available.
 -- Fails silently (pcall) when no parser exists for the current filetype.
+-- Parsing cost grows with file size and there is no built-in guard, so a
+-- minified bundle or a huge log would be parsed and highlighted inline and
+-- can hang the editor. Past the cap highlighting is switched off for that
+-- buffer: still readable and editable, just not parsed.
+--
+-- This must be stop(), not a skip. Neovim 0.12+ enables treesitter by
+-- default for any filetype with a parser (b:ts_highlight is set even under
+-- --clean), so by the time this autocmd runs the highlighter is already
+-- live. It runs after core's, so the stop is what actually takes effect.
+-- getfsize returns -1 for unnamed buffers, which correctly falls through.
+local MAX_TREESITTER_BYTES = 1024 * 1024
+
 vim.api.nvim_create_autocmd("FileType", {
 	callback = function(ev)
+		local name = vim.api.nvim_buf_get_name(ev.buf)
+		if name ~= "" and vim.fn.getfsize(name) > MAX_TREESITTER_BYTES then
+			vim.treesitter.stop(ev.buf)
+			return
+		end
 		pcall(vim.treesitter.start, ev.buf)
 	end,
 })

@@ -53,6 +53,7 @@ import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createContext, runInContext } from "node:vm";
 
 // --- Layout (§15, brief C5) ---
 
@@ -120,8 +121,18 @@ const PORT = 45199;
  * Both are far from the plan's 4599, which is the user's live hub and never probed.
  */
 const ORIGIN_PORT = 45198;
-/** The protocol tag the scratch hubs speak, the same literal the HTTP asserts read. */
-const PROTOCOL_TAG = "1";
+/**
+ * A third scratch port for the protocol gate (brief C11): the gate needs a hub that
+ * is nobody else's, so a refused register cannot be confused with a live harness.
+ * Also far from the user's live hub on 4599, which is never probed.
+ */
+const PROTO_PORT = 45197;
+/**
+ * The protocol tag the scratch hubs speak, the same literal the HTTP asserts read.
+ * C11 moves it to "2": the frame set gained the `user` frame and `turn_end.stopped`,
+ * and a bridge reporting anything else is refused at register.
+ */
+const PROTOCOL_TAG = "2";
 /** The mixed-case advertised name the origin leg puts in play (brief C9). */
 const MIXED_CASE_HOST = "Mac-Pro.Local";
 /** The plan's default port, asserted distinct from the scratch port. */
@@ -379,6 +390,8 @@ const makeTree = () => {
     "occ/logs",
     "final",
     "final/logs",
+    "proto",
+    "proto/logs",
     "sessions/a",
     "sessions/b",
     "sessions/c",
@@ -531,6 +544,191 @@ const srcHrefValues = (html) =>
     (match) => match[1] ?? match[2] ?? "",
   );
 
+// --- The served page's reducer, exercised in-process (brief C11 ruling 2) ---
+//
+// The page has no spec file and needs none: its contract is the reducer, and the
+// reducer is a pure function. This harness extracts the served page's own inline
+// script, runs it in `node:vm` against a stubbed DOM, and drives it with frames — no
+// browser, no disk I/O, no new dependency.
+
+/** The body of the page's one inline script, null when the page has none. */
+const pageScriptOf = (html) => {
+  const match = html.match(/<script>([\s\S]*?)<\/script>/);
+  return match === null ? null : match[1];
+};
+
+/** One stub DOM node: enough shape for `el`, `clear`, `renderChat` and `follow`. */
+const stubNode = (name) => ({
+  name,
+  className: "",
+  hidden: false,
+  value: "",
+  scrollTop: 0,
+  scrollHeight: 0,
+  clientHeight: 0,
+  children: [],
+  textContent: "",
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  },
+  removeChild(child) {
+    const index = this.children.indexOf(child);
+    if (index >= 0) this.children.splice(index, 1);
+    return child;
+  },
+  addEventListener() {},
+  get firstChild() {
+    return this.children.length === 0 ? null : this.children[0];
+  },
+});
+
+/** Every node under `node` carrying `className`, in document order. */
+const nodesWithClass = (node, className, found = []) => {
+  if (typeof node.className === "string" && node.className.split(" ").includes(className)) {
+    found.push(node);
+  }
+  for (const child of node.children) nodesWithClass(child, className, found);
+  return found;
+};
+
+/** The text a node renders: its own, or its descendants' joined. */
+const renderedText = (node) =>
+  node.children.length === 0 ? node.textContent : node.children.map(renderedText).join("");
+
+/** A stubbed `fetch` response: the page reads `response.json()` and nothing else. */
+const stubResponse = (body) => ({ ok: true, json: () => Promise.resolve(body) });
+
+/** The stubbed browser the page's script runs against: DOM, location, fetch, EventSource. */
+const stubPageWorld = () => {
+  const ids = [
+    "rail",
+    "chat",
+    "prompt",
+    "hint",
+    "headerLine1",
+    "headerLine2",
+    "footer",
+    "log",
+    "form",
+  ];
+  const byId = new Map(ids.map((id) => [id, stubNode(id)]));
+  const document = {
+    createElement: (name) => stubNode(name),
+    createTextNode: (text) => ({
+      name: "#text",
+      className: "",
+      children: [],
+      textContent: String(text),
+    }),
+    getElementById: (id) => {
+      if (!byId.has(id)) byId.set(id, stubNode(id));
+      return byId.get(id);
+    },
+    addEventListener: () => {},
+    visibilityState: "visible",
+  };
+  const window = { location: { host: "scratch.test:45199" } };
+  const response = stubResponse;
+  const fetchStub = (path) =>
+    Promise.resolve(
+      String(path).includes("health")
+        ? response({
+            protocol: PROTOCOL_TAG,
+            uptime: 0,
+            bindAddress: "scratch.test",
+            advertisedName: "scratch.test",
+            bridges: 0,
+            clients: 0,
+            drops: 0,
+          })
+        : response({ protocol: PROTOCOL_TAG, harnesses: [] }),
+    );
+  const context = createContext(undefined);
+  Object.assign(context, {
+    document,
+    window,
+    fetch: fetchStub,
+    EventSource: class ScratchEventSource {
+      constructor(url) {
+        this.url = url;
+      }
+      close() {}
+    },
+    setInterval: () => 0,
+    setTimeout: () => 0,
+    console: { log: () => {}, error: () => {}, warn: () => {} },
+  });
+  return { context, byId };
+};
+
+/**
+ * Drive the served page's reducer through one frame sequence and report what it
+ * produced. `applyFrame` runs with no rendering in play, so the purity of the reducer
+ * is measured, not assumed: a reducer that touched the DOM would show up as chat
+ * children appearing before any render.
+ */
+const pageReducerFacts = async (served) => {
+  const script = pageScriptOf(served);
+  if (script === null) failLoudly("the served page carries no inline script to exercise");
+  const { context, byId } = stubPageWorld();
+  runInContext(script, context, { filename: "served-page-inline-script" });
+  await sleep(0);
+  const chat = byId.get("chat");
+  const frames = [
+    { type: "user", at: 2, text: "Name three mountains.", origin: "bridge", reqId: "req-c11" },
+    { type: "turn_start", at: 3 },
+    { type: "delta", at: 4, text: "Everest, Kilimanjaro, Fuji." },
+    { type: "tool", at: 5, toolCallId: "call-1", name: "bash", state: "ok" },
+    { type: "turn_end", at: 6, id: "turn-c11", stopped: "aborted" },
+  ];
+  // The `user` frame alone, rendered: the user line must be there before any delta.
+  const opened = context.applyFrame(context.state, frames[0]);
+  context.state = opened;
+  context.renderChat();
+  const userRowsBeforeDelta = nodesWithClass(chat, "user").length;
+  const asstRowsBeforeDelta = nodesWithClass(chat, "asst").length;
+  const userTextBeforeDelta = nodesWithClass(chat, "user").map((row) => renderedText(row))[0];
+  // The rest of the sequence, applied with no render in between: purity probe. The
+  // chat's child count is captured after the first render; a reducer that touched the
+  // DOM would move it, and a reducer that does not leaves it exactly where it was.
+  let state = opened;
+  const baseChildren = chat.children.length;
+  const appliedOnly = [];
+  for (const frame of frames.slice(1)) {
+    state = context.applyFrame(state, frame);
+    appliedOnly.push(chat.children.length);
+  }
+  context.state = state;
+  context.renderChat();
+  const turn = state.live[0];
+  const userRows = nodesWithClass(chat, "user");
+  const stopRows = nodesWithClass(chat, "stop");
+  return {
+    userRowsBeforeDelta,
+    asstRowsBeforeDelta,
+    userTextBeforeDelta,
+    chatUntouchedByApply: appliedOnly.every((count) => count === baseChildren),
+    baseChildren,
+    appliedCounts: appliedOnly,
+    userRows: userRows.length,
+    emptyUserRows: userRows.filter((row) => renderedText(row).trim() === "").length,
+    asstRows: nodesWithClass(chat, "asst").length,
+    toolRows: nodesWithClass(chat, "tool").length,
+    toolText: nodesWithClass(chat, "tool")
+      .map((row) => renderedText(row))
+      .join("|"),
+    stopRows: stopRows.length,
+    stopText: stopRows.map((row) => renderedText(row)).join("|"),
+    turnCount: state.live.length,
+    blocks: turn.userBlocks.length,
+    stopped: turn.stopped,
+    reqId: turn.reqId,
+    open: turn.open,
+    assistantText: turn.assistantText,
+  };
+};
+
 /**
  * Publish one harness on a scratch hub with a raw `register` line on that hub's own
  * scratch unix socket. No `pi` process is involved: the harness exists so the hub's
@@ -539,7 +737,7 @@ const srcHrefValues = (html) =>
  * every body in the origin leg dies at a guard (brief C9). The socket stays open for
  * the leg: closing it would prune the row and arm the hub's grace exit.
  */
-const registerScratchHarness = (base, harness) =>
+const registerScratchHarness = (base, harness, protocol = PROTOCOL_TAG) =>
   new Promise((resolve, reject) => {
     const socket = createConnection(scratchPath(base, "api-hub.sock"));
     socket.once("error", (error) => {
@@ -547,10 +745,42 @@ const registerScratchHarness = (base, harness) =>
       reject(error);
     });
     socket.once("connect", () => {
-      socket.write(`${JSON.stringify({ type: "register", ...harness, protocol: PROTOCOL_TAG })}\n`);
+      socket.write(`${JSON.stringify({ type: "register", ...harness, protocol })}\n`);
       resolve(socket);
     });
   });
+
+/**
+ * A `waitFor` for a condition that can only be measured asynchronously and answers
+ * with something other than "free" — the protocol gate's discovery reads (brief C11).
+ * Timeouts are loud (a fail, never an assertion), so it adds no assertion count.
+ */
+const waitForProbe = async (label, timeoutMs, probe) => {
+  const startedAt = Date.now();
+  const tick = async () => {
+    const value = await probe();
+    if (value === true) return true;
+    if (Date.now() - startedAt > timeoutMs) failLoudly(`timeout waiting for ${label}`);
+    await sleep(250);
+    return tick();
+  };
+  return tick();
+};
+
+/** HTTP GET on an explicit scratch port: the protocol gate's hub is not the run hub. */
+const getOnPort = async (host, port, path, timeoutMs) => {
+  const res = await fetch(`http://${host}:${String(port)}${path}`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: res.status, text, json };
+};
 
 // --- SSE stream client ---
 
@@ -853,9 +1083,35 @@ const run = async () => {
   check(
     "0-harnesses-endpoint-answers",
     emptyList.status === 200 &&
-      emptyList.json?.protocol === "1" &&
+      emptyList.json?.protocol === PROTOCOL_TAG &&
       Array.isArray(emptyList.json.harnesses),
     `GET /api/harnesses -> ${String(emptyList.status)} ${JSON.stringify(emptyList.json)}`,
+  );
+
+  // --- Brief C11: the served page's reducer, run in-process against a stubbed DOM ---
+  // The page ships with no spec file: its contract is the reducer, and the reducer is
+  // proven here by feeding the served page's own script the frames it must handle.
+  const reducerFacts = await pageReducerFacts(served);
+  check(
+    "0-served-page-reducer-renders-the-user-frame-and-the-stop-stamp",
+    reducerFacts.userRowsBeforeDelta === 1 &&
+      reducerFacts.asstRowsBeforeDelta === 0 &&
+      reducerFacts.userTextBeforeDelta.startsWith("Name three mountains.") &&
+      reducerFacts.userTextBeforeDelta.includes("confirmed") &&
+      reducerFacts.chatUntouchedByApply === true &&
+      reducerFacts.turnCount === 1 &&
+      reducerFacts.userRows === 1 &&
+      reducerFacts.emptyUserRows === 0 &&
+      reducerFacts.blocks === 1 &&
+      reducerFacts.reqId === "req-c11" &&
+      reducerFacts.asstRows === 1 &&
+      reducerFacts.toolRows === 1 &&
+      reducerFacts.toolText.includes("bash") &&
+      reducerFacts.stopRows === 1 &&
+      reducerFacts.stopText === "· stopped: aborted" &&
+      reducerFacts.stopped === "aborted" &&
+      reducerFacts.open === false,
+    `user(bridge,reqId) -> turn_start -> delta -> tool -> turn_end(aborted) in node:vm: user line ${JSON.stringify(reducerFacts.userTextBeforeDelta)} rendered with ${String(reducerFacts.asstRowsBeforeDelta)} assistant rows before any delta; reducer touched no DOM across ${String(reducerFacts.appliedCounts.length)} applies (chat children ${JSON.stringify(reducerFacts.appliedCounts)} against ${String(reducerFacts.baseChildren)}); 1 turn row, ${String(reducerFacts.userRows)} user row (${String(reducerFacts.emptyUserRows)} empty), ${String(reducerFacts.blocks)} injected block${reducerFacts.reqId === undefined ? "" : ` reqId ${reducerFacts.reqId}`}, ${String(reducerFacts.toolRows)} tool row ${JSON.stringify(reducerFacts.toolText)}, stamp ${JSON.stringify(reducerFacts.stopText)}, turn.open ${String(reducerFacts.open)}`,
   );
 
   // --- §11.1: two real bridged rpc harnesses ---
@@ -961,11 +1217,39 @@ const run = async () => {
       "turn_start",
       (frame) => frame.type === "turn_start",
     );
+    // Brief C11 leg 1: pi's own delivery point reaches the stream, so the user frame
+    // of this run is on it before the run's first delta. `openedAt` is the client clock
+    // stamped right before the POST, so only this run's frames can match.
+    const userFrame = await waitForFrame(
+      streamA,
+      T.turn,
+      "the user frame of this run",
+      (frame, at) =>
+        frame.type === "user" &&
+        frame.text === "Say hello in three words." &&
+        frame.origin === "bridge" &&
+        at >= openedAt,
+    );
     const delta = await waitForFrame(
       streamA,
       T.turn,
       "a delta with text",
       (frame) => frame.type === "delta" && frame.text.length > 0,
+    );
+    const userIdx = streamA.frames.indexOf(userFrame);
+    const firstDeltaIdx = streamA.frames.findIndex(
+      (entry) => entry.frame.type === "delta" && entry.at >= openedAt,
+    );
+    check(
+      "17-user-frame-precedes-the-first-delta",
+      userIdx >= 0 &&
+        firstDeltaIdx >= 0 &&
+        userIdx < firstDeltaIdx &&
+        userFrame.frame.text === "Say hello in three words." &&
+        userFrame.frame.origin === "bridge" &&
+        typeof userFrame.frame.reqId === "string" &&
+        userFrame.frame.reqId.length > 0,
+      `user frame at stream index ${String(userIdx)} (origin ${userFrame.frame.origin}, reqId ${String(userFrame.frame.reqId)}, text ${JSON.stringify(userFrame.frame.text)}) precedes this run's first delta at index ${String(firstDeltaIdx)}; turn_start at index ${String(streamA.frames.indexOf(turnStart))}`,
     );
     const turnEnd = await waitForFrame(
       streamA,
@@ -1008,6 +1292,19 @@ const run = async () => {
         typeof first.at === "number" &&
         typeof first.id === "string",
       `${String(rows.length)} settled row: userText ${JSON.stringify(first?.userText)}, assistantText ${String(first?.assistantText.length ?? 0)} chars, stopped ${JSON.stringify(first?.stopped)}`,
+    );
+
+    // Brief C11 leg 2: the live stream says why the turn ended, and it says the same
+    // thing the settled-only history says (§3: `turn_end { at, id, stopped }`).
+    const stoppedRow = rows.find((row) => row.id === turnEnd.frame.id);
+    check(
+      "17-turn-end-carries-stopped-and-the-settled-history-agrees",
+      (typeof turnEnd.frame.stopped === "string" || turnEnd.frame.stopped === null) &&
+        stoppedRow !== undefined &&
+        stoppedRow.stopped === turnEnd.frame.stopped &&
+        first !== undefined &&
+        first.userText === "Say hello in three words.",
+      `turn_end id ${turnEnd.frame.id} carries stopped ${JSON.stringify(turnEnd.frame.stopped)}; the settled history's row for that id carries ${JSON.stringify(stoppedRow?.stopped)}; they agree`,
     );
 
     // An in-flight turn belongs to the stream and never to history (§3, §11).
@@ -1072,6 +1369,19 @@ const run = async () => {
       "the next turn_start",
       (frame, at) => frame.type === "turn_start" && at > inflightStart.at,
     );
+    // Brief C11 leg 3: pi delivers a queued steer inside the turn that follows the
+    // in-flight turn's turn_end (pi-agent-core agent-loop.js:191,118,122), so its
+    // `user` frame lands in the open turn, after a delta and before that turn's close.
+    const steerUser = await waitForFrame(
+      streamA,
+      T.steer,
+      "the steer's user frame",
+      (frame, at) =>
+        frame.type === "user" &&
+        frame.text === "Make it about mountains instead." &&
+        frame.origin === "bridge" &&
+        at > inflightDelta.at,
+    );
     const nextDelta = await waitForFrame(
       streamA,
       T.steer,
@@ -1083,6 +1393,21 @@ const run = async () => {
       T.steer,
       "the next turn_end",
       (frame, at) => frame.type === "turn_end" && at > nextTurn.at,
+    );
+    const steerUserIdx = streamA.frames.indexOf(steerUser);
+    const nextTurnIdx = streamA.frames.indexOf(nextTurn);
+    const nextEndIdx = streamA.frames.indexOf(nextEnd);
+    const inflightDeltaIdx = streamA.frames.indexOf(inflightDelta);
+    check(
+      "17-steer-user-frame-lands-inside-the-open-turn",
+      steerUserIdx > inflightDeltaIdx &&
+        steerUserIdx > nextTurnIdx &&
+        steerUserIdx < nextEndIdx &&
+        steerUser.frame.text === "Make it about mountains instead." &&
+        steerUser.frame.origin === "bridge" &&
+        typeof steerUser.frame.reqId === "string" &&
+        steerUser.frame.reqId.length > 0,
+      `steer user frame at stream index ${String(steerUserIdx)} (reqId ${String(steerUser.frame.reqId)}): after the in-flight delta at index ${String(inflightDeltaIdx)}, inside the turn opened at index ${String(nextTurnIdx)} and closed by its turn_end at index ${String(nextEndIdx)}; frames ${JSON.stringify(frameCensus(streamA).slice(Math.max(0, steerUserIdx - 3), nextEndIdx + 2))}`,
     );
     const settledAgain = await waitForFrame(
       streamA,
@@ -1515,6 +1840,70 @@ const run = async () => {
   // The leg's harness socket goes last: while it is open the hub has a bridge, so no
   // grace exit is armed by it, and the driver kills the hub itself in cleanup.
   fakeBridge.destroy();
+
+  // --- Brief C11 leg 4: the protocol gate ---
+  // A hub of C11's accepts `"2"` and nothing else. The refusal is proved on its own
+  // scratch hub: refused register logged, socket gone, harness absent from discovery,
+  // while a `"2"` bridge on the very same hub is published.
+  await waitForAsync("the protocol scratch port to be free", T.refusal, () =>
+    portStateOf(host, PROTO_PORT),
+  );
+  startHub("proto", host, { port: PROTO_PORT });
+  const protoListening = await waitFor(
+    "the protocol hub logging that it listens",
+    T.hubStart,
+    () =>
+      logLines("proto").find((candidate) => candidate.startsWith("api-hub listening on ")) ?? false,
+  );
+  const protoHarness = (id) => ({
+    id,
+    pid: process.pid,
+    cwd: SCRATCH,
+    harness: {
+      id,
+      cwd: SCRATCH,
+      model: { provider: "steambox", id: PROVIDER_MODEL },
+      thinking: "medium",
+      idle: true,
+      pending: false,
+      blocked: false,
+    },
+  });
+  const goodBridge = await registerScratchHarness("proto", protoHarness("c11ok00"), PROTOCOL_TAG);
+  const published = await waitForProbe(
+    "the protocol-2 harness to be published on the protocol hub",
+    T.register,
+    async () => {
+      const list = await getOnPort(host, PROTO_PORT, "/api/harnesses", T.http).catch(() => null);
+      return (list?.json?.harnesses ?? []).some((harness) => harness.id === "c11ok00");
+    },
+  );
+  const refusedBridge = await registerScratchHarness("proto", protoHarness("c11bad0"), "1");
+  let refusedClosed = false;
+  refusedBridge.on("close", () => {
+    refusedClosed = true;
+  });
+  const socketGone = await waitForProbe("the refused bridge's socket to close", T.refusal, () =>
+    Promise.resolve(refusedClosed === true),
+  );
+  const refusalLine = logLines("proto").find(
+    (line) => line.includes("protocol mismatch") && line.includes("c11bad0"),
+  );
+  const protoList = await getOnPort(host, PROTO_PORT, "/api/harnesses", T.http);
+  const protoIds = (protoList.json?.harnesses ?? []).map((harness) => harness.id);
+  check(
+    "17-protocol-1-register-is-refused-and-protocol-2-registers",
+    published === true &&
+      socketGone === true &&
+      refusedClosed === true &&
+      refusalLine !== undefined &&
+      refusalLine.includes("reported 1") &&
+      refusalLine.includes(`hub protocol is ${PROTOCOL_TAG}`) &&
+      protoIds.includes("c11ok00") &&
+      !protoIds.includes("c11bad0"),
+    `hub on port ${String(PROTO_PORT)} (${JSON.stringify(protoListening)}); protocol "${PROTOCOL_TAG}" bridge c11ok00 published; protocol "1" bridge c11bad0 refused — log ${JSON.stringify(refusalLine)}, socket closed ${String(refusedClosed)}; discovery ids ${JSON.stringify(protoIds)}`,
+  );
+  goodBridge.destroy();
 };
 
 /** A capped tail of a long list, with the whole count: a failure report stays readable. */

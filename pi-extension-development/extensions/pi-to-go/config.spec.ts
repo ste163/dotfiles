@@ -67,7 +67,7 @@ test("§10 scalar defaults appear exactly as specified", () => {
     sseQueueFrames: 1000,
     historyTurns: 40,
     viewTailChars: 800,
-    protocol: "1",
+    protocol: "2",
   });
 });
 

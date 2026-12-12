@@ -10,7 +10,7 @@
  */
 
 /** Protocol tag. Registration is refused when a bridge reports anything else. */
-export const PROTOCOL = "1";
+export const PROTOCOL = "2";
 
 /** State of one tool row. `running` until `tool_execution_end` lands. */
 export type ToolState = "running" | "ok" | "error";
@@ -25,9 +25,20 @@ export interface ToolRow {
 /**
  * Why a turn ended. pi's `StopReason` has seven values; `length`, `toolUse`,
  * `deferred` and `pending` collapse to null, so a normal tool-use turn ending is
- * null and not a pseudo-outcome (§3).
+ * null and not a pseudo-outcome (§3). The same union is the `turn_end` frame's
+ * `stopped` and the history row's `stopped` (§3, C11 ruling 3).
  */
 export type Stopped = "stop" | "aborted" | "error" | null;
+
+/**
+ * Where a `user` frame's message came from (C11 ruling 2). `bridge` is a chat the
+ * bridge injected; `local` is a message typed at the desk. The frame carries no
+ * `kind`: delivery kind is the inbound chat's field, not a transcript fact.
+ */
+export type UserOrigin = "bridge" | "local";
+
+/** Every origin a `user` frame may carry. */
+export const USER_ORIGINS: readonly UserOrigin[] = ["bridge", "local"];
 
 /** `{ provider, id }` of the harness's model, null when none is selected. */
 export interface HarnessModel {
@@ -88,6 +99,25 @@ export interface TurnEndFrame {
   type: "turn_end";
   at: number;
   id: string;
+  /** Why the turn ended, from the assistant message's `stopReason` (C11 ruling 3). */
+  stopped: Stopped;
+}
+
+/**
+ * One user message pi consumed (§3, C11 ruling 1-2).
+ *
+ * `text` is the message's text blocks under the same text-block rule the assistant
+ * text uses (§6). `origin` says whether the bridge injected it, and `reqId` is
+ * present only for an injection that came from an inbound chat the hub forwarded,
+ * so a tab knows this frame answers its own Send. A `user` frame is control-plane:
+ * never coalesced, never batched, delivered ahead of any `delta` of its turn.
+ */
+export interface UserFrame {
+  type: "user";
+  at: number;
+  text: string;
+  origin: UserOrigin;
+  reqId?: string;
 }
 
 export interface ToolFrame {
@@ -110,7 +140,8 @@ export type Frame =
   | DeltaFrame
   | TurnEndFrame
   | ToolFrame
-  | KeepaliveFrame;
+  | KeepaliveFrame
+  | UserFrame;
 
 /** Every frame tag the client can receive. */
 export type FrameType = Frame["type"];
@@ -164,6 +195,16 @@ export interface TurnEndMessage {
   type: "turn_end";
   at: number;
   id: string;
+  stopped: Stopped;
+}
+
+/** The bridge's `user` line: the same fields as the frame it becomes (§3, C11). */
+export interface UserMessage {
+  type: "user";
+  at: number;
+  text: string;
+  origin: UserOrigin;
+  reqId?: string;
 }
 
 export interface ReplyOk {
@@ -189,6 +230,7 @@ export type BridgeToHub =
   | DeltaMessage
   | ToolMessage
   | TurnEndMessage
+  | UserMessage
   | BridgeReply;
 
 /** Every bridge->hub line tag. */
@@ -305,4 +347,32 @@ export interface HealthResponse {
 /** Narrow a parsed JSONL line by its tag. Runtime checks stay this small (§8 rule 3). */
 export function frameTag(line: Frame): FrameType {
   return line.type;
+}
+
+/** Origin membership check, so the hub validates a `user` line against one source (§8 rule 3). */
+export function isUserOrigin(value: unknown): value is UserOrigin {
+  return typeof value === "string" && USER_ORIGINS.includes(value as UserOrigin);
+}
+
+/**
+ * Validate a bridge `user` line into the frame a client stream may carry, null when
+ * it cannot be used (§8 rule 3, C11).
+ *
+ * The hub forwards `user` frames untouched — no coalescing, no re-stamping — so
+ * validation is the only thing it does to them. A line whose `at` is not a finite
+ * number, whose `text` is not a string, whose `origin` is not one of the two, or
+ * that carries a `reqId` from a non-bridge origin, names no frame and goes nowhere.
+ */
+export function userFrameOf(line: UserMessage): UserFrame | null {
+  if (line.type !== "user") return null;
+  if (typeof line.at !== "number" || !Number.isFinite(line.at)) return null;
+  if (typeof line.text !== "string") return null;
+  if (!isUserOrigin(line.origin)) return null;
+  const frame: UserFrame = { type: "user", at: line.at, text: line.text, origin: line.origin };
+  if (line.reqId !== undefined) {
+    // `reqId` answers a Send, and only a bridge injection answers one (C11 ruling 1).
+    if (typeof line.reqId !== "string" || line.origin !== "bridge") return null;
+    frame.reqId = line.reqId;
+  }
+  return frame;
 }

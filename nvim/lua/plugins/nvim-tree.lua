@@ -25,6 +25,10 @@ end
 require("nvim-tree").setup({
   filters = {
     git_ignored = false, -- Disable hiding .gitignored files/dirs
+    -- The .git directory is never useful in the tree and is huge, so it is
+    -- hidden regardless of git_ignored. Vim regex against the node name, so
+    -- ^\.git$ matches only ".git" exactly: .github and .gitignore stay.
+    exclude = { "^\\.git$" },
   },
   update_focused_file = {
     enable = true, -- Have nvim-tree's selected file match the open buffer

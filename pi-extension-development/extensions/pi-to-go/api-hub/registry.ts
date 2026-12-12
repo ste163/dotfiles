@@ -23,6 +23,11 @@
  * `{ reqId, ok, data } | { reqId, ok: false, error }` — no bridge message carries
  * a hub-side identity (§3).
  *
+ * A `user` line becomes a `user` frame and nothing more: `wire.ts`'s validator
+ * decides whether the line names a frame at all, and a line it refuses is logged
+ * and dropped. The hub never coalesces, batches or reorders these frames, so a
+ * client sees them in the order pi delivered the messages they report (§3, C11).
+ *
  * The bridge never sends a `keepalive`: that tag is not in the bridge->hub
  * union, so a line carrying it is ignored here and the hub's single ticker stays
  * the only source of keepalive frames (§3).
@@ -40,6 +45,7 @@ import type {
   HubToBridge,
   RegisterMessage,
 } from "../wire.ts";
+import { userFrameOf } from "../wire.ts";
 import type { Clock, HubSocket } from "./deps.ts";
 
 /** One client stream's entry point: a frame arrives, the writer queues it. */
@@ -220,7 +226,19 @@ export function createRegistry(options: RegistryOptions): Registry {
         return;
       }
       case "turn_end": {
-        fanOut(row, { type: "turn_end", at: line.at, id: line.id });
+        fanOut(row, { type: "turn_end", at: line.at, id: line.id, stopped: line.stopped });
+        return;
+      }
+      case "user": {
+        // A `user` frame is forwarded exactly as it arrived: never coalesced, never
+        // re-stamped, and validated by `wire.ts` — the one place the frame's shape is
+        // defined — before it can reach a client stream (§3, §5, C11).
+        const frame = userFrameOf(line);
+        if (frame === null) {
+          options.log(`ignored a malformed user frame from bridge ${row.id}`);
+          return;
+        }
+        fanOut(row, frame);
         return;
       }
       case "reply": {

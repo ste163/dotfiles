@@ -42,6 +42,11 @@ Three rules define the system.
 The owner runs one harness on screen at a time. The client holds one SSE stream
 per tab and closes it before switching harness.
 
+The wire contract (§3) carries one protocol tag, `PROTOCOL = "2"`. It is bumped from
+`"1"` by C11 because the frame set changed — the `user` frame arrived and `turn_end`
+gained `stopped` — and a bridge reporting any other tag is refused at registration
+(§3, §5): a client and a hub only ever speak the frame set they both validate against.
+
 ### API-hub lifecycle
 
 ```text
@@ -183,9 +188,9 @@ turn = {
                                     // and errorMessage.
 }
 
-GET /api/harnesses  -> { protocol: "1", harnesses: [ harness ] }
-GET /api/harness/<id>/history -> { protocol: "1", turns: [ turn ] }
-GET /api/health      -> { protocol: "1", uptime, bindAddress, advertisedName,
+GET /api/harnesses  -> { protocol: "2", harnesses: [ harness ] }
+GET /api/harness/<id>/history -> { protocol: "2", turns: [ turn ] }
+GET /api/health      -> { protocol: "2", uptime, bindAddress, advertisedName,
                           bridges, clients, drops }
 
 POST /api/harness/<id>/chat
@@ -250,7 +255,9 @@ wedged hub costs the bridge frames and not memory, and the count reaches
 `/api/health`: `drops` is the hub's own SSE drop counter plus the sum of the counts
 the connected bridges report.
 
-Registration is refused when `protocol` does not match, and the api-hub logs it. A
+Registration is refused when `protocol` does not match, and the api-hub logs it: the
+hub protocol is `"2"`, so a bridge reporting `"1"` is refused, the refusal is logged,
+the socket is closed and that harness never appears in `/api/harnesses`. A
 bridge is not published to `/api/harnesses` until `register` has been processed,
 and `register` carries the first harness object so a row is never empty.
 
@@ -327,10 +334,24 @@ Every frame carries `at`, epoch ms.
 { type: "state",     at, payload: harness }
 { type: "turn_start",at }
 { type: "delta",     at, text }
-{ type: "turn_end",  at, id }
+{ type: "turn_end",  at, id, stopped }
 { type: "tool",      at, toolCallId, name, state }
+{ type: "user",      at, text, origin, reqId? }
 { type: "keepalive", at }
 ```
+
+`turn_end.stopped` is the collapsed `stopReason` of the turn's assistant message —
+`"stop" | "aborted" | "error" | null` — the same value history carries, so the live
+stream says why a turn ended the way the settled row already says (`length`, `toolUse`,
+`deferred` and `pending` collapse to null). The fallback close of an open turn carries
+`stopped: null`.
+
+A `user` frame is one user message pi consumed, emitted at pi's own delivery point
+(§4). `origin` is `"bridge"` when the bridge injected that exact message and `"local"`
+when it was typed at the desk; `reqId` rides only on a bridge injection that came from
+an inbound chat the hub forwarded, so the tab that sent it can mark its own send. A
+`user` frame is control-plane: never coalesced, never batched, forwarded exactly as it
+arrived, and delivered ahead of any `delta` of the turn it belongs to.
 
 There is no sequence number, no event id, no replay, and no gap detection. Recovery
 is a page refresh.
@@ -362,9 +383,9 @@ Headers are flushed immediately on open, before the first frame.
 | `message_update` | `delta` | assistant text only, coalesced; accumulated from `assistantMessageEvent.partial` per `contentIndex`, text blocks joined with newlines; `text_delta` carries a chunk and a partial, never a cumulative field |
 | `tool_execution_start` | `tool` | `state: "running"` |
 | `tool_execution_end` | `tool` | `state: ok` or `error` |
-| `turn_end` | `turn_end` | `id` = `messageEntryId`; when pi cannot resolve the id it skips the event and reports an extension error — the bridge then closes the open turn itself on the next `turn_start` or `agent_settled` |
+| `turn_end` | `turn_end` | `id` = `messageEntryId`; `stopped` from the assistant message's `stopReason` through `view.ts`'s collapse rule; when pi cannot resolve the id it skips the event and reports an extension error — the bridge then closes the open turn itself on the next `turn_start` or `agent_settled`, and that fallback close carries `stopped: null` |
 | `agent_end` | none | changes no field |
-| `message_start` | none | |
+| `message_start` | role-conditional | role `user` → `user` frame (`origin` `"bridge"` for bridge-injected text, with the inbound chat's `reqId`, else `"local"`); role `assistant` and role `toolResult` → no frame. pi removes the message from its queue before emitting, so this is pi's delivery point; control-plane: never coalesced, delivered in order ahead of that turn's deltas |
 | `message_end` | none | `turn_end` covers it |
 | `tool_execution_update` | none | partial tool output is not exposed |
 | `agent_before_settle` | not handled | |
@@ -450,6 +471,15 @@ A successful reply means the message was handed off, not that the agent finished
 every accepted chat answers `{ok:true}` and `busy` is not emitted. A turn's
 completion signal is `agent_settled`, surfaced as the harness becoming `idle` in a
 `state` frame.
+
+`user` frames arrive at pi's own delivery point, not at the page's and not at the
+bridge's handoff. pi removes a role-`user` `message_start` from its queue and emits it
+before the turn that consumes it (`agent-session.js:801-803`), so an idle send puts the
+`user` frame on the stream before that run's `turn_start`, and a mid-run `steer`
+injection is delivered inside the turn that follows the in-flight turn's `turn_end`
+(`pi-agent-core/dist/agent-loop.js:191,118,122`) — after a `delta`, before that turn's
+`turn_end`. No client invents transcript state: the page renders frames and history
+only, so the queue's delivery order is the page's order.
 
 ## 5. API-hub design
 
@@ -795,7 +825,7 @@ historyTurns     40
 viewTailChars    800
 socketPath       ~/.pi-to-go/api-hub.sock
 logPath          ~/.pi-to-go/logs/api-hub.log
-protocol         "1"
+protocol         "2"
 ```
 
 API-hub argv is built in `config.ts`. The spawn interpreter is `process.execPath`

@@ -28,7 +28,7 @@ import {
   type PiChatHandle,
 } from "./bridge.ts";
 import type { ExtensionAPI, SessionEntry } from "./pi.ts";
-import type { Harness } from "./wire.ts";
+import { PROTOCOL, type Harness } from "./wire.ts";
 
 const usage = {
   input: 10,
@@ -99,6 +99,8 @@ interface WrittenLine {
   toolCallId?: string;
   name?: string;
   state?: string;
+  origin?: string;
+  stopped?: string | null;
 }
 
 /** A socket seam whose listeners a spec fires by hand. */
@@ -200,6 +202,8 @@ interface Harness5 {
   sockets: FakeSocket[];
   sent: { content: string; deliverAs: DeliverAs }[];
   aborts: string[];
+  /** Every injection the bridge noted at a chat handoff: text plus the forwarded reqId (C11). */
+  injections: { text: string; reqId: string | undefined }[];
 }
 
 const emptyHarness5 = (): Harness5 => ({
@@ -211,6 +215,7 @@ const emptyHarness5 = (): Harness5 => ({
   sockets: [],
   sent: [],
   aborts: [],
+  injections: [],
 });
 
 const recordDeps = (h5: Harness5, accepts = Number.POSITIVE_INFINITY): void => {
@@ -289,6 +294,11 @@ const setup = (
     },
     entries,
     readHarness: () => ({ ...firstHarness, idle: false, pending: true, blocked: true }),
+    // The wiring's injection bookkeeping, recorded by the spec so the handoff path is
+    // observable: this is where a `user` frame's origin and reqId come from (C11).
+    noteInjection: (text, reqId) => {
+      h5.injections.push({ text, reqId });
+    },
   };
   return { bridge: createBridge(h5.deps, options), h5 };
 };
@@ -333,7 +343,7 @@ test("connect opens the configured socket and register carries the first harness
     id: "a3f91c",
     pid: 4242,
     cwd: "/repo/app",
-    protocol: "1",
+    protocol: PROTOCOL,
     harness: firstHarness,
     reqId: REGISTER_REQ_ID,
   });
@@ -346,7 +356,7 @@ test("welcome addresses beat every local config guess (§3)", () => {
   assert.equal(before, null, "no address is rendered before welcome arrives");
   feedLine(bridge, {
     type: "welcome",
-    protocol: "1",
+    protocol: PROTOCOL,
     bindAddress: "10.0.0.7:4700",
     advertisedName: "hub.local",
   });
@@ -480,7 +490,7 @@ test("history answers with a turns array built from the injected entries (§3, �
   const reply = written(h5).find((line) => line.reqId === "r12");
   assert.equal(reply?.ok, true);
   const data = reply?.data as { protocol: string; turns: { id: string; assistantText: string }[] };
-  assert.equal(data.protocol, "1");
+  assert.equal(data.protocol, PROTOCOL);
   assert.deepEqual(
     data.turns.map((turn) => turn.id),
     ["a1", "a2"],
@@ -744,12 +754,58 @@ test("stream frames become bridge lines, and keepalive never goes out (§3)", ()
   bridge.sendFrame({ type: "turn_start", at: 10 });
   bridge.sendFrame({ type: "delta", at: 11, text: "cumulative" });
   bridge.sendFrame({ type: "tool", at: 12, toolCallId: "c1", name: "read", state: "running" });
-  bridge.sendFrame({ type: "turn_end", at: 13, id: "a1" });
+  bridge.sendFrame({ type: "turn_end", at: 13, id: "a1", stopped: "aborted" });
   bridge.sendFrame({ type: "keepalive", at: 14 });
   assert.deepEqual(
     written(h5).map((line) => line.type),
     ["register", "turn_start", "delta", "tool", "turn_end"],
   );
+  assert.equal(written(h5)[4]?.stopped, "aborted", "turn_end carries stopped on the wire (C11)");
+});
+
+test("a user frame becomes a user line with its text, origin and reqId (§3, C11)", () => {
+  const { bridge, h5 } = setup();
+  bridge.connect();
+  h5.sockets[0]?.fireConnect();
+  bridge.sendFrame({ type: "user", at: 20, text: "page send", origin: "bridge", reqId: "r4" });
+  bridge.sendFrame({ type: "user", at: 21, text: "desk type", origin: "local" });
+  assert.deepEqual(
+    written(h5).filter((line) => line.type === "user"),
+    [
+      { type: "user", at: 20, text: "page send", origin: "bridge", reqId: "r4" },
+      { type: "user", at: 21, text: "desk type", origin: "local" },
+    ],
+  );
+});
+
+test("an accepted chat notes the injection with the reqId the hub forwarded (C11 ruling 1)", () => {
+  const { bridge, h5 } = setup();
+  bridge.connect();
+  h5.sockets[0]?.fireConnect();
+  feedLine(bridge, { type: "chat", reqId: "r8", kind: "steer", message: "use the sqlite file" });
+  feedLine(bridge, { type: "chat", reqId: "r9", kind: "auto", message: "and then the tests" });
+  assert.deepEqual(h5.injections, [
+    { text: "use the sqlite file", reqId: "r8" },
+    { text: "and then the tests", reqId: "r9" },
+  ]);
+  assert.deepEqual(
+    h5.sent.map((send) => send.content),
+    ["use the sqlite file", "and then the tests"],
+  );
+});
+
+test("a chat the bridge cannot hand off notes no injection (§4, C11)", () => {
+  const refusing: PiChatHandle = {
+    sendUserMessage: () => {
+      throw new Error("no model selected");
+    },
+  };
+  const { bridge, h5 } = setup({}, () => [], refusing);
+  bridge.connect();
+  h5.sockets[0]?.fireConnect();
+  feedLine(bridge, { type: "chat", reqId: "r10", kind: "auto", message: "refused text" });
+  assert.deepEqual(h5.injections, [], "nothing was handed to pi, so nothing is outstanding");
+  assert.equal(replies(h5)[0]?.ok, false, "the refusal is the C2.1 answer, unchanged (§3)");
 });
 
 test("a bridge socket close reconnects on the retry tick and re-registers (§2, §6)", () => {

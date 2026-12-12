@@ -465,6 +465,12 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
       abort: abortHandle,
       entries: () => (ctxRef === null ? [] : ctxRef.sessionManager.getBranch()),
       readHarness,
+      // The injection bookkeeping the `user` frame's `origin` and `reqId` come from:
+      // the bridge notes an accepted handoff here, and the translator matches it
+      // against the text pi delivers (C11 rulings 1-2).
+      noteInjection: (text, reqId) => {
+        translator.noteInjection(text, reqId);
+      },
     } satisfies BridgeOptions);
     const hooks: LauncherHooks = {
       connect: () => bridge?.connect(),
@@ -653,9 +659,11 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   );
 
   attach(
-    pi.on("message_start", (_event, ctx) => {
+    pi.on("message_start", (event, ctx) => {
       if (!gate(ctx)) return;
-      translator.messageStart();
+      // The `user` frame row: role `user` is pi's delivery point, every other role the
+      // event fires for changes nothing (§3 mapping table, C11).
+      translator.messageStart(event);
     }),
   );
 

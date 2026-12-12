@@ -22,6 +22,7 @@ export type {
   ExtensionContext,
   ExtensionFactory,
   // Event unions named by §8 rule 4.
+  MessageStartEvent,
   MessageUpdateEvent,
   ToolExecutionStartEvent,
   ToolExecutionEndEvent,

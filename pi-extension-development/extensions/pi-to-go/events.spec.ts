@@ -16,6 +16,7 @@ import { test } from "node:test";
 import type {
   AgentSettledEvent,
   AgentStartEvent,
+  MessageStartEvent,
   MessageUpdateEvent,
   SessionInfoChangedEvent,
   ToolExecutionEndEvent,
@@ -32,7 +33,7 @@ import {
   toolStateOf,
   type EventTranslator,
 } from "./events.ts";
-import type { Frame, Harness, StateFrame } from "./wire.ts";
+import type { Frame, Harness, StateFrame, UserFrame } from "./wire.ts";
 
 /** pi's in-flight assistant message, taken from the stream event that carries it. */
 type StreamMessage = Extract<
@@ -148,6 +149,14 @@ const turnEndIds = (rec: Recorder): string[] =>
     .filter((frame): frame is Extract<Frame, { type: "turn_end" }> => frame.type === "turn_end")
     .map((frame) => frame.id);
 
+const turnEndStops = (rec: Recorder): (UserFrame["text"] | null)[] =>
+  rec.frames
+    .filter((frame): frame is Extract<Frame, { type: "turn_end" }> => frame.type === "turn_end")
+    .map((frame) => frame.stopped);
+
+const userFrames = (rec: Recorder): UserFrame[] =>
+  rec.frames.filter((frame): frame is UserFrame => frame.type === "user") as UserFrame[];
+
 /** Fire the last timer the translator armed, as its window expiring. */
 const fireLast = (rec: Recorder): void => {
   const timer = rec.timers[rec.timers.length - 1];
@@ -161,10 +170,13 @@ const turnStart: TurnStartEvent = {
   timestamp: 1_700_000_000_000,
 };
 
-const turnEnd = (messageEntryId: string): TurnEndEvent => ({
+const turnEnd = (
+  messageEntryId: string,
+  stopReason?: "stop" | "aborted" | "error" | "length",
+): TurnEndEvent => ({
   type: "turn_end",
   turnIndex: 0,
-  message: streamMessage([text("done")]),
+  message: { ...streamMessage([text("done")]), stopReason: stopReason ?? "stop" },
   toolResults: [],
   messageEntryId,
   toolResultEntryIds: [],
@@ -178,6 +190,31 @@ const turnEnd = (messageEntryId: string): TurnEndEvent => ({
     canContinue: false,
   },
   outcome: "completed",
+});
+
+/** pi's `message_start` for a user message: pi's own delivery point (§3, C11). */
+const userStart = (content: string | { type: "text"; text: string }[]): MessageStartEvent => ({
+  type: "message_start",
+  message: { role: "user", content, timestamp: 1_700_000_000_000 },
+});
+
+/** pi's `message_start` for an assistant message: the row emits no frame (§3). */
+const assistantStart = (): MessageStartEvent => ({
+  type: "message_start",
+  message: streamMessage([text("streaming")]),
+});
+
+/** pi's `message_start` for a tool result: the row emits no frame (§3). */
+const toolResultStart = (): MessageStartEvent => ({
+  type: "message_start",
+  message: {
+    role: "toolResult",
+    toolCallId: "c1",
+    toolName: "read",
+    content: [{ type: "text", text: "result" }],
+    isError: false,
+    timestamp: 1_700_000_000_000,
+  },
 });
 
 test("session_start rebuilds and re-announces the harness (§3 mapping table)", () => {
@@ -282,27 +319,160 @@ test("tool_execution_start and tool_execution_end become tool frames (§3 mappin
   assert.equal(toolStateOf(true), "error");
 });
 
-test("pi turn_end becomes a turn_end frame carrying messageEntryId (§3 rule 2)", () => {
+test("pi turn_end becomes a turn_end frame carrying messageEntryId and stopped (§3 rule 2, C11 ruling 3)", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.turnStart(turnStart);
   translator.turnEnd(turnEnd("assistant-entry-7"));
   assert.deepEqual(rec.frames, [
     { type: "turn_start", at: 1 },
-    { type: "turn_end", at: 2, id: "assistant-entry-7" },
+    { type: "turn_end", at: 2, id: "assistant-entry-7", stopped: "stop" },
   ]);
   assert.equal(translator.turnOpen, false);
 });
 
-test("the no-frame rows emit nothing: agent_end, message_start, message_end, tool_execution_update (§3)", () => {
+test("turn_end carries the aborted and error outcomes, and collapses the rest to null (§3, C11 ruling 3)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.turnStart(turnStart);
+  translator.turnEnd(turnEnd("a1", "aborted"));
+  translator.turnStart({ type: "turn_start", turnIndex: 1, timestamp: 0 });
+  translator.turnEnd(turnEnd("a2", "error"));
+  translator.turnStart({ type: "turn_start", turnIndex: 2, timestamp: 0 });
+  translator.turnEnd(turnEnd("a3", "length"));
+  assert.deepEqual(turnEndIds(rec), ["a1", "a2", "a3"]);
+  assert.deepEqual(turnEndStops(rec), ["aborted", "error", null]);
+});
+
+test("the no-frame rows emit nothing: agent_end, message_end, tool_execution_update, and message_start for roles other than user (§3, C11)", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.agentEnd();
-  translator.messageStart();
+  translator.messageStart(assistantStart());
+  translator.messageStart(toolResultStart());
   translator.messageEnd();
   translator.toolUpdate();
   assert.deepEqual(rec.frames, []);
   assert.equal(rec.timers.length, 0, "and no batch window is armed");
+});
+
+test("message_start with role user becomes a user frame carrying pi's own text (§3, §6, C11)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.messageStart(userStart("Say hello in three words."));
+  assert.deepEqual(userFrames(rec), [
+    { type: "user", at: 1, text: "Say hello in three words.", origin: "local" },
+  ]);
+});
+
+test("user text blocks are joined by the shared text-block rule (§6, C11)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.messageStart(
+    userStart([
+      { type: "text", text: "first line" },
+      { type: "text", text: "second line" },
+    ]),
+  );
+  assert.equal(userFrames(rec)[0]?.text, "first line\nsecond line");
+});
+
+test("a bridge injection reports origin bridge with its reqId; a desk-typed message is local (C11 rulings 1-2)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.noteInjection("use the sqlite file", "r7");
+  translator.messageStart(userStart("use the sqlite file"));
+  assert.deepEqual(userFrames(rec), [
+    { type: "user", at: 1, text: "use the sqlite file", origin: "bridge", reqId: "r7" },
+  ]);
+  // The injection was consumed by the match, so the same text typed at the desk is local.
+  translator.messageStart(userStart("use the sqlite file"));
+  assert.deepEqual(userFrames(rec)[1], {
+    type: "user",
+    at: 2,
+    text: "use the sqlite file",
+    origin: "local",
+  });
+  assert.equal("reqId" in (userFrames(rec)[1] ?? {}), false, "a local message answers no Send");
+});
+
+test("an injection with no reqId reports bridge without reqId: the bridge injected it, no hub chat did (C11 ruling 1)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.noteInjection("desk-side injection");
+  translator.messageStart(userStart("desk-side injection"));
+  assert.deepEqual(userFrames(rec), [
+    { type: "user", at: 1, text: "desk-side injection", origin: "bridge" },
+  ]);
+});
+
+test("a bridge injection does not answer a different text: the match is on the consumed text (C11)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.noteInjection("the injected sentence", "r1");
+  translator.messageStart(userStart("something typed at the desk"));
+  assert.equal(userFrames(rec)[0]?.origin, "local");
+  // The injection is still outstanding: the text it names arrives and matches it.
+  translator.messageStart(userStart("the injected sentence"));
+  assert.deepEqual(userFrames(rec)[1], {
+    type: "user",
+    at: 2,
+    text: "the injected sentence",
+    origin: "bridge",
+    reqId: "r1",
+  });
+});
+
+test("on an idle send the user frame arrives before that run's turn_start and its first delta (C11 ordering)", () => {
+  const rec = recorder();
+  const translator = make(rec, 0);
+  translator.agentStart({ type: "agent_start" });
+  translator.messageStart(userStart("Describe the sea."));
+  translator.turnStart(turnStart);
+  translator.messageUpdate(update(["The sea"], "The sea"));
+  assert.deepEqual(types(rec), ["state", "user", "turn_start", "delta"]);
+});
+
+test("a mid-run steer's user frame lands inside the open turn: after a delta, before that turn's turn_end (C11)", () => {
+  const rec = recorder();
+  const translator = make(rec, 0);
+  // Turn 1 is streaming when the steer is queued; pi delivers it after turn 1's
+  // turn_end and the next turn_start, before the next assistant text (pi 1.8.0
+  // agent-loop.js:191,118,122).
+  translator.turnStart(turnStart);
+  translator.messageUpdate(update(["waves"], "waves"));
+  translator.turnEnd(turnEnd("entry-1"));
+  translator.noteInjection("Make it about mountains.", "r4");
+  translator.turnStart({ type: "turn_start", turnIndex: 1, timestamp: 0 });
+  translator.messageStart(userStart("Make it about mountains."));
+  translator.messageUpdate(update(["mountains"], "mountains"));
+  translator.turnEnd(turnEnd("entry-2"));
+  assert.deepEqual(types(rec), [
+    "turn_start",
+    "delta",
+    "turn_end",
+    "turn_start",
+    "user",
+    "delta",
+    "turn_end",
+  ]);
+  const order = types(rec);
+  const userAt = order.indexOf("user");
+  assert.ok(order.slice(0, userAt).includes("delta"), "a delta arrived before it");
+  assert.equal(order[userAt - 1], "turn_start", "it sits inside the open turn");
+  assert.ok(order.slice(userAt + 1).includes("delta"), "its turn streams assistant text after it");
+  assert.equal(order.slice(userAt + 1).includes("turn_end"), true, "before that turn closes");
+});
+
+test("a user frame is control-plane: never batched, and it flushes a pending delta first (§3 rule 3, C11)", () => {
+  const rec = recorder();
+  const translator = make(rec, 200);
+  translator.messageUpdate(update(["pending assistant text"], "pending assistant text"));
+  assert.deepEqual(rec.frames, [], "the delta batch is still inside its window");
+  translator.messageStart(userStart("a steer arrives mid-run"));
+  assert.deepEqual(types(rec), ["delta", "user"], "the delta first, the user frame now");
+  assert.equal(rec.timers.length, 1, "the user frame armed no batch window of its own");
+  assert.equal(rec.timers[0]?.cancelled, true, "the window the delta held is released");
 });
 
 test("delta coalescing sends one cumulative delta per batchMs window (§3, §11)", () => {
@@ -437,7 +607,7 @@ test("the turn-closing fallback closes an open turn on the next turn_start (§3 
   translator.turnStart({ type: "turn_start", turnIndex: 1, timestamp: 0 });
   assert.deepEqual(rec.frames, [
     { type: "turn_start", at: 1 },
-    { type: "turn_end", at: 2, id: FALLBACK_TURN_ID },
+    { type: "turn_end", at: 2, id: FALLBACK_TURN_ID, stopped: null },
     { type: "turn_start", at: 3 },
   ]);
   assert.equal(translator.turnOpen, true, "the new turn is open");

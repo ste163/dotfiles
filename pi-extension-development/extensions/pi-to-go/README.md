@@ -73,9 +73,9 @@ turn ended" is `null` and not a pseudo-outcome. `stopReason: "error"` carries
 ### Responses
 
 ```text
-GET /api/harnesses                 -> { protocol: "1", harnesses: [ harness ] }
-GET /api/harness/<id>/history      -> { protocol: "1", turns: [ turn ] }
-GET /api/health                    -> { protocol: "1", uptime, bindAddress,
+GET /api/harnesses                 -> { protocol: "2", harnesses: [ harness ] }
+GET /api/harness/<id>/history      -> { protocol: "2", turns: [ turn ] }
+GET /api/health                    -> { protocol: "2", uptime, bindAddress,
                                         advertisedName, bridges, clients, drops }
 POST /api/harness/<id>/chat        body { type: "auto" | "steer" | "followUp", message }
 POST /api/harness/<id>/abort       body {}
@@ -150,10 +150,25 @@ Every frame carries `at`, epoch ms.
 { type: "state",      at, payload: harness }
 { type: "turn_start", at }
 { type: "delta",      at, text }
-{ type: "turn_end",   at, id }
+{ type: "turn_end",   at, id, stopped }
 { type: "tool",       at, toolCallId, name, state }
+{ type: "user",       at, text, origin, reqId? }
 { type: "keepalive",  at }
 ```
+
+`turn_end.stopped` is `"stop" | "aborted" | "error" | null`: the assistant message's
+`stopReason` through the same collapse rule history uses, so the live stream says why a
+turn ended exactly as the settled row says it, and a normal tool-use turn ending prints
+nothing.
+
+A `user` frame is one user message pi consumed, emitted at pi's own delivery point —
+pi removes a role-`user` `message_start` from its queue before emitting it. `origin` is
+`"bridge"` when the bridge injected that exact message and `"local"` when it was typed
+at the desk; `reqId` rides only on a bridge injection that came from an inbound chat the
+hub forwarded. A `user` frame is control-plane: never coalesced, never batched, forwarded
+unchanged, and delivered ahead of any `delta` of the turn it belongs to — an idle send
+puts it before that run's `turn_start`, and a mid-run `steer` delivers it inside the
+open turn, after a delta and before that turn's `turn_end`.
 
 `delta.text` is the cumulative assistant text of the in-flight message, not a
 chunk: the bridge sends the whole text each batch and the client replaces,
@@ -197,7 +212,8 @@ bridge -> api-hub
   turn_start { at }
   delta      { at, text }
   tool       { at, toolCallId, name, state }
-  turn_end   { at, id }
+  turn_end   { at, id, stopped }
+  user       { at, text, origin } | { at, text, origin, reqId }
   reply      { reqId, ok, data } | { reqId, ok: false, error }
 
 api-hub -> bridge
@@ -212,7 +228,10 @@ The chat line names the delivery kind `kind`, because `type` is the line tag on
 every message on this channel. The HTTP body keeps its `type` field and the hub
 maps it to `kind` when it forwards.
 
-Registration is refused when `protocol` does not match, and the hub logs it. A
+Registration is refused when `protocol` does not match, and the hub logs it: the hub
+protocol is `"2"`, so a bridge registering with `"1"` is refused, the reason is logged
+(`protocol mismatch: bridge <id> reported 1, hub protocol is 2 — registration refused`),
+its socket is closed and that harness never appears in `/api/harnesses`. A
 bridge is not published to `/api/harnesses` until `register` has been
 processed, and `register` carries the first harness object so a published row
 is never empty. `welcome` carries the addresses the hub actually bound, and the
@@ -242,7 +261,7 @@ reachable.
 | `historyTurns`                                | 40                                                               |
 | `viewTailChars`                               | 800                                                              |
 | `socketPath` / `logPath`                      | `~/.pi-to-go/api-hub.sock` / `~/.pi-to-go/logs/api-hub.log`      |
-| `protocol`                                    | `"1"`                                                            |
+| `protocol`                                    | `"2"`                                                            |
 
 Five environment variables override the paths and addresses, per instance:
 `PI_TO_GO_PORT`, `PI_TO_GO_SOCKET`, `PI_TO_GO_LOG`, `PI_TO_GO_BIND_HOST` and
@@ -275,14 +294,14 @@ Liveness, and the counters that show the bridge and stream counts:
 
 ```sh
 curl -s http://192.168.4.49:45199/api/health
-{"protocol":"1","uptime":1966,"bindAddress":"192.168.4.49","advertisedName":"192.168.4.49","bridges":0,"clients":0,"drops":0}
+{"protocol":"2","uptime":1966,"bindAddress":"192.168.4.49","advertisedName":"192.168.4.49","bridges":0,"clients":0,"drops":0}
 ```
 
 Discovery, live state for every connected harness:
 
 ```sh
 curl -s http://192.168.4.49:45199/api/harnesses
-{"protocol":"1","harnesses":[]}
+{"protocol":"2","harnesses":[]}
 ```
 
 Chat with a known harness id. `Content-Type: application/json` is required and
@@ -320,8 +339,20 @@ The stream is an SSE read; `-N` keeps curl unbuffered:
 curl -N http://192.168.4.49:45199/api/harness/f7bbfe/stream
 data: {"type":"state","at":1781208000000,"payload":{"id":"f7bbfe", ... }}
 
+data: {"type":"user","at":1781208003000,"text":"Say hello in three words.","origin":"bridge","reqId":"r1"}
+
+data: {"type":"turn_start","at":1781208003100}
+
+data: {"type":"delta","at":1781208004800,"text":"Hello there, friend."}
+
+data: {"type":"turn_end","at":1781208005200,"id":"b6784f72","stopped":"stop"}
+
 data: {"type":"keepalive","at":1781208015001}
 ```
+
+The `user` frame above is pi's own frame for the chat this curl run posted: it carries
+`origin: "bridge"` and the hub's `reqId`, and it arrives before that run's `turn_start`
+and before its first `delta`.
 
 Failures. An unknown harness id is `404` and it wins over every body check, so
 the guards below only bite on a known id:

@@ -118,6 +118,11 @@
         content: "› ";
         color: var(--pi-accent);
       }
+      /* The `reqId` mark a `user` frame carries: the frame-side half of ruling 1 —
+         the tab that sent the chat sees its own send confirmed by pi's own frame. */
+      .user .req {
+        color: var(--pi-muted);
+      }
       .asst {
         white-space: pre-wrap;
       }
@@ -436,9 +441,26 @@
 
       // --- The chat: history turns first, then the live turns (§3's client sequence) ---
 
+      // The user lines of a row: a live turn carries the injected blocks the `user`
+      // frames delivered, a history row carries the single `userText` history already
+      // builds (§3). A row with nothing to say has no user line at all — there is no
+      // empty-user-box case on this page.
+      function userLines(turn) {
+        if (Array.isArray(turn.userBlocks) && turn.userBlocks.length > 0) return turn.userBlocks;
+        return turn.userText !== "" ? [turn.userText] : [];
+      }
+
       function turnNode(turn) {
         var node = el("div", "turn");
-        if (turn.userText !== "") node.appendChild(el("div", "user", turn.userText));
+        var lines = userLines(turn);
+        for (var line = 0; line < lines.length; line += 1) {
+          var row = el("div", "user");
+          row.appendChild(document.createTextNode(lines[line]));
+          if (turn.reqId !== null && turn.reqId !== undefined && line === lines.length - 1) {
+            row.appendChild(span("req", " · confirmed"));
+          }
+          node.appendChild(row);
+        }
         if (turn.assistantText !== "") node.appendChild(el("div", "asst", turn.assistantText));
         for (var index = 0; index < turn.tools.length; index += 1) {
           var tool = turn.tools[index];
@@ -481,6 +503,8 @@
         return {
           id: "",
           userText: "",
+          userBlocks: [],
+          reqId: null,
           assistantText: "",
           tools: [],
           stopped: null,
@@ -495,11 +519,17 @@
       // A stream opened mid-turn carries a `delta` or `tool` before any `turn_start`
       // (§3: the stream carries no history), so the open turn is created here too —
       // §3's accepted window, not a protocol gap.
-      function openTurnOf(next) {
-        var live = next.live;
+      function openIndexOf(live) {
         for (var index = live.length - 1; index >= 0; index -= 1) {
           if (live[index].open === true) return index;
         }
+        return -1;
+      }
+
+      function openTurnOf(next) {
+        var live = next.live;
+        var found = openIndexOf(live);
+        if (found >= 0) return found;
         live.push(newTurn());
         return live.length - 1;
       }
@@ -523,7 +553,27 @@
           return next;
         }
         if (frame.type === "turn_start") {
+          // C11 ordering: pi delivers the user message and *then* opens the turn, so a
+          // `user` frame can be the frame that opened this turn. Reuse that open row so
+          // one user message and its reply stay one turn row.
+          if (openIndexOf(current.live) >= 0) {
+            next.live = current.live.slice();
+            return next;
+          }
           next.live = current.live.concat([newTurn()]);
+          return next;
+        }
+        if (frame.type === "user") {
+          // §3 (C11): pi's own delivery point, not a page invention. A `user` frame
+          // inside an open turn is a mid-run steer injection appended to that turn; one
+          // that arrives while nothing is open opens the turn its reply will fill.
+          var userIndex = openTurnOf(next);
+          var userTurn = Object.assign({}, next.live[userIndex]);
+          userTurn.userBlocks = userTurn.userBlocks.concat([frame.text]);
+          if (typeof frame.reqId === "string" && frame.reqId !== "") {
+            userTurn.reqId = frame.reqId;
+          }
+          next.live = replaceAt(next.live, userIndex, userTurn);
           return next;
         }
         if (frame.type === "delta") {
@@ -552,6 +602,8 @@
           // `turn_end` carries the turn's id. `stopped` reaches the stream from
           // `AssistantMessage.stopReason` (§3); the frame declared in wire.ts carries
           // `id` only, so a missing value is read as null and prints nothing.
+          // wire.ts declares `turn_end` as `{ type, at, id, stopped }` (C11 ruling 3):
+          // the stamp is the collapsed `stopReason`, and null prints nothing.
           var closed = Object.assign({}, next.live[closing], {
             id: frame.id,
             stopped: typeof frame.stopped === "string" ? frame.stopped : null,

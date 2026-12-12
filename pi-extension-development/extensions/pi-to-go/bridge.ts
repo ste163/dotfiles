@@ -26,7 +26,8 @@
  *   contract: the hub keys correlation by bridge id plus `reqId`);
  * - `chat` through the injected pi handle's `sendUserMessage`, with `deliverAs`
  *   mapped from the wire `kind` and always answering `{ ok: true }` — a handoff,
- *   never a delivery report (§4);
+ *   never a delivery report (§4) — noting the injection at the handoff so the
+ *   `user` frame pi's `message_start` produces can report `origin` and `reqId` (C11);
  * - `abort` through the injected ctx handle's `abort()`, and `history` from
  *   `view.buildTurns` over the injected entries (§3, §6);
  * - reconnect on the retry tick, and on shutdown close the connection and never
@@ -137,6 +138,16 @@ export interface BridgeOptions {
   readonly entries: () => readonly SessionEntry[];
   /** Stream state reader for a `state` frame's harness payload. */
   readonly readHarness: () => Harness;
+  /**
+   * Note a bridge injection at the handoff of an inbound chat (C11 rulings 1-2).
+   *
+   * The bridge knows only what it handed to pi; the wiring owns the bookkeeping that
+   * turns it into a `user` frame's `origin` and `reqId`, because the frame's source is
+   * pi's own `message_start`, not this call (§3 mapping table). Optional: a bridge
+   * built without it — a spec, a future caller — reports every message it delivers as
+   * `local` and invents nothing.
+   */
+  readonly noteInjection?: (text: string, reqId?: string) => void;
 }
 
 /** The bridge handle. Every member is specced; nothing needs a live pi. */
@@ -303,6 +314,10 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
       replyFailed(line.reqId, `sendUserMessage refused the handoff: ${String(error)}`);
       return;
     }
+    // The handoff is the bridge's only knowledge that this text is its own, so this is
+    // where the injection is noted: the `user` frame pi's `message_start` produces then
+    // reports `origin: "bridge"` with this `reqId` (C11 ruling 1).
+    options.noteInjection?.(line.message, line.reqId);
     replyOk(line.reqId, { ok: true });
   };
 
@@ -374,7 +389,20 @@ export function createBridge(deps: PiToGoDeps, options: BridgeOptions): Bridge {
           state: frame.state,
         };
       case "turn_end":
-        return { type: "turn_end", at: frame.at, id: frame.id };
+        return { type: "turn_end", at: frame.at, id: frame.id, stopped: frame.stopped };
+      case "user":
+        // Control-plane, on the same queue and backpressure rules as every other line:
+        // never coalesced, never batched, and carrying its own `reqId` when it has one
+        // (§3, §5, C11).
+        return frame.reqId === undefined
+          ? { type: "user", at: frame.at, text: frame.text, origin: frame.origin }
+          : {
+              type: "user",
+              at: frame.at,
+              text: frame.text,
+              origin: frame.origin,
+              reqId: frame.reqId,
+            };
       case "keepalive":
         // The bridge never sends a keepalive; the hub's single ticker is its only source.
         return null;

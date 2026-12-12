@@ -81,6 +81,14 @@ local buf_state = {}
 ---@type table<integer, integer> buffer -> placement id
 local placements = {}
 
+-- Tmux visibility poll lifecycle. Assigned where the poll is set up, below;
+-- declared here because setup() starts it and the BufWipeout handler stops
+-- it. Both stay nil when Neovim is not running inside tmux.
+---@type fun()?
+local start_poll
+---@type fun()?
+local stop_poll
+
 ---Convert window-relative fit (compute_opts) into absolute terminal-grid
 ---coordinates. vim.ui.img places at the terminal's real cursor position, so
 ---row/col must be absolute screen cells: the window's screen position plus
@@ -179,6 +187,12 @@ local function setup(buf, path)
 	vim.wo[win].statuscolumn = ""
 
 	placements[buf] = vim.ui.img.set(data, render_opts(win, w, h))
+
+	-- The poll only has work to do while an image buffer is tracked, so it
+	-- starts with the first one and stops with the last.
+	if start_poll then
+		start_poll()
+	end
 end
 
 -- Hijack image files with BufReadCmd: the default read never happens, so
@@ -244,23 +258,24 @@ vim.api.nvim_create_autocmd("FocusGained", {
 -- re-render the current image buffer when it becomes active again. The
 -- 300ms polling delay also ensures the delete lands after tmux has finished
 -- its window-switch redraw.
-local function tmux_pane_active()
-	-- Must target THIS pane explicitly: without -t, display-message
-	-- evaluates in the context of the currently focused pane, which after a
-	-- window switch is the pane the user switched TO -- always active.
-	local pane = vim.env.TMUX_PANE
-	if not pane or pane == "" then
-		return true -- no way to ask; assume visible
-	end
-	local res = vim.system({ "tmux", "display-message", "-p", "-t", pane, "#{pane_active}" }, { text = true }):wait()
-	return res and res.code == 0 and vim.trim(res.stdout or "") == "1"
-end
-
+--
+-- The poll runs only while an image buffer is tracked (started with the
+-- first, stopped with the last) and its query is asynchronous and
+-- single-flight. Ungated and blocking, it forked a tmux client 3.3x/second
+-- for the whole life of every nvim inside tmux (measured: 10 spawns in 3s
+-- just by loading this module, no image involved) and parked Neovim's main
+-- loop for the full round trip -- 8ms when idle, unbounded when the tmux
+-- server is busy. A wait never shows up in a CPU graph, which is what made
+-- that version so hard to see.
 if vim.env.TMUX then
 	local was_active ---@type boolean?
-	local activity_timer = vim.uv.new_timer()
-	activity_timer:start(300, 300, vim.schedule_wrap(function()
-		local active = tmux_pane_active()
+	local in_flight = false
+	-- Left unannotated on purpose: uv_timer_t is not a resolvable alias in
+	-- this LuaLS setup, and an unresolvable alias makes the handle's methods
+	-- (stop, close) read as undefined fields. Inference gives the real type.
+	local activity_timer
+
+	local function apply_active(active)
 		if active == was_active then
 			return
 		end
@@ -273,7 +288,63 @@ if vim.env.TMUX then
 		else
 			clear_all()
 		end
-	end))
+	end
+
+	local function query_pane_active()
+		-- A tick already queued when the poll was stopped is inert.
+		if not activity_timer then
+			return
+		end
+		-- Must target THIS pane explicitly: without -t, display-message
+		-- evaluates in the context of the currently focused pane, which after a
+		-- window switch is the pane the user switched TO -- always active.
+		local pane = vim.env.TMUX_PANE
+		if not pane or pane == "" then
+			apply_active(true) -- no way to ask; assume visible
+			return
+		end
+		if in_flight then
+			return -- a busy server must never queue up queries
+		end
+		in_flight = true
+		local ok = pcall(vim.system, {
+			"tmux",
+			"display-message",
+			"-p",
+			"-t",
+			pane,
+			"#{pane_active}",
+		}, { text = true }, function(res)
+			vim.schedule(function()
+				in_flight = false
+				if not activity_timer then
+					return -- the poll stopped while this query was in flight
+				end
+				apply_active(res ~= nil and res.code == 0 and vim.trim(res.stdout or "") == "1")
+			end)
+		end)
+		if not ok then
+			in_flight = false
+		end
+	end
+
+	start_poll = function()
+		if activity_timer then
+			return
+		end
+		activity_timer = vim.uv.new_timer()
+		activity_timer:start(300, 300, vim.schedule_wrap(query_pane_active))
+	end
+
+	stop_poll = function()
+		if not activity_timer then
+			return
+		end
+		activity_timer:stop()
+		activity_timer:close()
+		activity_timer = nil
+		in_flight = false
+	end
 end
 
 -- Close the image view with q.
@@ -288,17 +359,24 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 
 -- Delete the placement when the image buffer is wiped (q, bdelete, exit).
+-- The last image buffer to go also stops the visibility poll.
 vim.api.nvim_create_autocmd("BufWipeout", {
 	group = viewer_group,
 	callback = function(ev)
 		clear_all()
 		buf_state[ev.buf] = nil
+		if next(buf_state) == nil and stop_poll then
+			stop_poll()
+		end
 	end,
 })
 
 -- Re-fit every visible image after terminal or window resizes. Debounced:
 -- WinResized fires repeatedly while dragging splits.
-local resize_timer ---@type uv_timer_t?
+-- Unannotated for the same reason as activity_timer: uv_timer_t is not a
+-- resolvable alias in this LuaLS setup, and an unresolvable alias turns the
+-- handle's methods into undefined-field warnings.
+local resize_timer
 
 local function schedule_rerender()
 	if resize_timer then

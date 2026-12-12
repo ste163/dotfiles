@@ -24,14 +24,24 @@
  * 3. Turn-closing fallback. `pi` skips a `turn_end` it cannot resolve an entry id
  *    for and reports an extension error, so the bridge closes the open turn
  *    itself on the next `turn_start` or `agent_settled` (§3 rule 2). No entry id
- *    exists in that case, so the closing frame carries `FALLBACK_TURN_ID`.
+ *    exists in that case, so the closing frame carries `FALLBACK_TURN_ID` and
+ *    `stopped: null` — there is no assistant message to read a stop reason from.
+ * 4. The `user` frame (C11). `message_start` with `role: "user"` is pi's own
+ *    delivery point (`agent-session.js:801-803` removes the queued message there
+ *    before emitting), and it fires for injected `steer`/`followUp` messages as
+ *    well as desk-typed ones, so the frame reports what pi consumed rather than
+ *    what a client guesses. The other roles `message_start` fires for —
+ *    `assistant` (`:788`) and `toolResult` (`:996`) — emit nothing. `user` frames
+ *    are control-plane: never coalesced, never batched, flushed ahead of any
+ *    pending delta so they arrive in order.
  *
  * The ten event unions §8 rule 4 names are typed against `pi.ts`. The rows whose
  * payload types `pi.ts` does not re-export (`session_start`, `model_select`,
- * `thinking_level_select`, `agent_end`, `message_start`, `message_end`,
- * `tool_execution_update`) are mapped by tag with payload-free handlers: pi's
- * `ExtensionHandler<E>` accepts a handler with fewer parameters, and these rows
- * need no payload — each one rebuilds the harness from `ctx` reads. Timers, the
+ * `thinking_level_select`, `agent_end`, `message_end`, `tool_execution_update`)
+ * are mapped by tag with payload-free handlers: pi's `ExtensionHandler<E>` accepts
+ * a handler with fewer parameters, and these rows need no payload — each one
+ * rebuilds the harness from `ctx` reads. `message_start` carries a payload and is
+ * typed against pi's own `MessageStartEvent` (§8 rule 4). Timers, the
  * clock and the frame sink all arrive as parameters, so a spec drives the whole
  * table with no live pi and no wall-clock wait (§11).
  */
@@ -39,6 +49,7 @@
 import type {
   AgentSettledEvent,
   AgentStartEvent,
+  MessageStartEvent,
   MessageUpdateEvent,
   SessionInfoChangedEvent,
   ToolExecutionEndEvent,
@@ -49,8 +60,9 @@ import type {
   UIPromptStartEvent,
 } from "./pi.ts";
 import { joinMessageText } from "./state.ts";
+import { collapseStopReason } from "./view.ts";
 import type { Clock, SetTimer, TimerHandle } from "./deps.ts";
-import type { Frame, Harness, ToolState } from "./wire.ts";
+import type { Frame, Harness, ToolState, UserOrigin } from "./wire.ts";
 
 /** pi's assistant stream-event union, taken from pi's own `MessageUpdateEvent`. */
 type AssistantStreamEvent = MessageUpdateEvent["assistantMessageEvent"];
@@ -61,6 +73,23 @@ type AssistantStreamEvent = MessageUpdateEvent["assistantMessageEvent"];
  * is rendering, because there is no entry to key on (§3 rule 2).
  */
 export const FALLBACK_TURN_ID = "";
+
+/**
+ * How many outstanding bridge injections this translator remembers.
+ *
+ * A chat handoff pi never delivers — aborted, cleared from pi's queue — leaves a
+ * record nothing matches. The cap keeps that a fixed cost in pi's heap, dropping
+ * the oldest: the record only decides `origin`, so a dropped one can make an
+ * injected message read as `local`, and never invents a message.
+ */
+export const PENDING_INJECTIONS_LIMIT = 32;
+
+/** One bridge injection handed to pi and not yet seen delivered. */
+interface Injection {
+  readonly text: string;
+  /** The `reqId` of the inbound chat that carried it, null when no hub chat did (C11 ruling 1). */
+  readonly reqId: string | null;
+}
 
 /** The frame sink: every frame this translator produces goes here (§3 Frames). */
 export type EmitFrame = (frame: Frame) => void;
@@ -125,12 +154,23 @@ export interface EventTranslator {
   toolStart(event: ToolExecutionStartEvent): void;
   /** `tool_execution_end` -> `tool` frame, `state: "ok"` or `"error"`. */
   toolEnd(event: ToolExecutionEndEvent): void;
-  /** pi `turn_end` -> `turn_end` frame with `id` = `messageEntryId`. */
+  /** pi `turn_end` -> `turn_end` frame with `id` = `messageEntryId` and `stopped`. */
   turnEnd(event: TurnEndEvent): void;
   /** `agent_end` -> nothing: changes no field (§3 mapping table). */
   agentEnd(): void;
-  /** `message_start` -> nothing. */
-  messageStart(): void;
+  /**
+   * `message_start` -> a `user` frame for role `user`, nothing for every other role
+   * (§3 mapping table, C11). pi's delivery point is the frame's source.
+   */
+  messageStart(event: MessageStartEvent): void;
+  /**
+   * Record a bridge injection so its `user` frame can report `origin: "bridge"`.
+   *
+   * The wiring calls this at the handoff of an inbound chat, with the `reqId` the
+   * hub forwarded (C11 rulings 1-2). The record lives until pi delivers that exact
+   * text, and a match consumes it.
+   */
+  noteInjection(text: string, reqId?: string): void;
   /** `message_end` -> nothing: `turn_end` covers it. */
   messageEnd(): void;
   /** `tool_execution_update` -> nothing: partial tool output is not exposed. */
@@ -157,6 +197,8 @@ export function createTranslator(options: EventOptions): EventTranslator {
   let turnOpen = false;
   let pendingText: string | null = null;
   let batchTimer: TimerHandle | null = null;
+  /** Injections handed to pi, oldest first: the `origin` and `reqId` source (§3, C11). */
+  const injections: Injection[] = [];
 
   const flushPending = (): void => {
     if (batchTimer !== null) {
@@ -190,7 +232,24 @@ export function createTranslator(options: EventOptions): EventTranslator {
     turnOpen = false;
     const at = options.now();
     if (pendingText !== null) flushPending();
-    options.emit({ type: "turn_end", at, id: FALLBACK_TURN_ID });
+    // A fallback close has no assistant message in front of it, so no stop reason:
+    // the frame carries `stopped: null` (§3 rule 2, C11 ruling 3).
+    options.emit({ type: "turn_end", at, id: FALLBACK_TURN_ID, stopped: null });
+  };
+
+  /**
+   * Consume the outstanding injection that names this text, if any (C11).
+   *
+   * The match is on the text pi consumed, which is the text pi itself put in front
+   * of `message_start`. A match is removed, so a later identical desk-typed message
+   * reports `local`.
+   */
+  const takeInjection = (text: string): Injection | null => {
+    const index = injections.findIndex((injection) => injection.text === text);
+    if (index < 0) return null;
+    const found = injections[index];
+    injections.splice(index, 1);
+    return found ?? null;
   };
 
   return {
@@ -258,10 +317,37 @@ export function createTranslator(options: EventOptions): EventTranslator {
     turnEnd(event: TurnEndEvent): void {
       flushPending();
       turnOpen = false;
-      options.emit({ type: "turn_end", at: options.now(), id: event.messageEntryId });
+      const message = event.message;
+      // `stopped` is the assistant message's `stopReason` under view.ts's collapse
+      // rule, the same function history reads, so stream and history agree (§3, C11).
+      const stopped = message.role === "assistant" ? collapseStopReason(message) : null;
+      options.emit({ type: "turn_end", at: options.now(), id: event.messageEntryId, stopped });
     },
     agentEnd(): void {},
-    messageStart(): void {},
+    messageStart(event: MessageStartEvent): void {
+      const message = event.message;
+      // pi fires `message_start` for `assistant` and `toolResult` too (§3 ground
+      // truth): only the user role is conversation.
+      if (message.role !== "user") return;
+      const text = joinMessageText(message.content);
+      const injection = takeInjection(text);
+      const origin: UserOrigin = injection === null ? "local" : "bridge";
+      // Control-plane, in order, ahead of any delta: the same flush rule as the
+      // control frames, and no batching window of its own (§3 rule 3, C11).
+      controlFrame({
+        type: "user",
+        at: options.now(),
+        text,
+        origin,
+        ...(injection?.reqId === undefined || injection.reqId === null
+          ? {}
+          : { reqId: injection.reqId }),
+      });
+    },
+    noteInjection(text: string, reqId?: string): void {
+      injections.push({ text, reqId: reqId ?? null });
+      if (injections.length > PENDING_INJECTIONS_LIMIT) injections.shift();
+    },
     messageEnd(): void {},
     toolUpdate(): void {},
     announceState(): void {
@@ -284,6 +370,7 @@ export function createTranslator(options: EventOptions): EventTranslator {
       pendingText = null;
       turnOpen = false;
       blocked = false;
+      injections.length = 0;
     },
   };
 }
