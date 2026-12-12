@@ -42,8 +42,8 @@ import {
   type HttpRequestHandler,
   type OnBridgeConnection,
 } from "./deps.ts";
-import type { NetworkInterfaces, PiToGoConfig } from "../config.ts";
-import { DEFAULTS } from "../config.ts";
+import type { PiToGoConfig } from "../config.ts";
+import { TUNING } from "../config.ts";
 
 // --- fakes -------------------------------------------------------------------
 
@@ -210,45 +210,36 @@ interface TestTimer {
 interface Calls {
   order: string[];
   logs: string[];
+  errors: string[];
   exits: number[];
   timers: TestTimer[];
 }
 
 function calls(): Calls {
-  return { order: [], logs: [], exits: [], timers: [] };
+  return { order: [], logs: [], errors: [], exits: [], timers: [] };
 }
 
 interface FakeOptions {
-  interfaces?: NetworkInterfaces;
-  env?: Record<string, string | undefined>;
+  cwd?: string;
+  configText?: string;
   httpError?: Error;
   netError?: Error;
   probeOk?: boolean;
   logWriteFails?: boolean;
 }
 
-const LAN_INTERFACES: NetworkInterfaces = {
-  lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
-  en0: [
-    { address: "fe80::1", family: "IPv6", internal: false },
-    { address: "192.168.4.32", family: "IPv4", internal: false },
-  ],
-};
-
-const LOOPBACK_ONLY: NetworkInterfaces = {
-  lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
-  utun3: [{ address: "10.5.0.2", family: "IPv4", internal: true }],
-};
-
 const SCRATCH = "/scratch";
 const SOCKET = `${SCRATCH}/api-hub.sock`;
 const LOG = `${SCRATCH}/logs/api-hub.log`;
 
-const SCRATCH_ENV = {
-  PI_TO_GO_SOCKET: SOCKET,
-  PI_TO_GO_LOG: LOG,
-  PI_TO_GO_ADVERTISE_HOST: "desk.local",
-};
+const SCRATCH_CWD = SCRATCH;
+const CONFIG_TEXT = JSON.stringify({
+  port: 4599,
+  socket: SOCKET,
+  log: LOG,
+  bind: "192.0.2.5",
+  advertise: "desk.local",
+});
 
 const WEB_FILES: Record<string, string> = {
   "/fake/web/index.html": "<html><body>pi-to-go</body></html>",
@@ -307,6 +298,9 @@ function fakeDeps(record: Calls, options: FakeOptions = {}): HubDeps {
       record.exits.push(code);
       record.order.push(`exit:${String(code)}`);
     },
+    writeError: (line) => {
+      record.errors.push(line);
+    },
     appendLog: async (path, line) => {
       if (options.logWriteFails === true) throw new Error(`EACCES: ${path}`);
       record.logs.push(line);
@@ -357,10 +351,11 @@ function fakeDeps(record: Calls, options: FakeOptions = {}): HubDeps {
       const text = WEB_FILES[path];
       return text === undefined ? null : { size: text.length, isFile: true };
     },
-    env: () => options.env ?? SCRATCH_ENV,
-    hostname: () => "Sams-MacBook-Pro.local",
-    homeDir: () => "/Users/sam",
-    interfaces: () => options.interfaces ?? LAN_INTERFACES,
+    cwd: () => options.cwd ?? SCRATCH_CWD,
+    readConfigText: (path) => {
+      if (!path.startsWith(SCRATCH)) throw new Error(`ENOENT: no such file, open '${path}'`);
+      return options.configText ?? CONFIG_TEXT;
+    },
   };
 }
 
@@ -370,8 +365,8 @@ const captured: { http?: HttpRequestHandler; connect?: OnBridgeConnection } = {}
 // --- config and small helpers ------------------------------------------------
 
 const config: PiToGoConfig = {
-  bindHost: "192.168.4.32",
-  advertiseHost: "sams-macbook-pro.local",
+  bindHost: "192.0.2.5",
+  advertiseHost: "desk-1.local",
   port: 4599,
   batchMs: 200,
   keepaliveMs: 15,
@@ -392,7 +387,7 @@ const config: PiToGoConfig = {
 const harness: Harness = {
   id: "a1b2c3",
   cwd: "/repo/demo",
-  model: { provider: "steambox", id: "swift-1.5-iq3_xxs" },
+  model: { provider: "lan", id: "test-model" },
   thinking: "medium",
   idle: true,
   pending: false,
@@ -607,7 +602,7 @@ const GUARD_PASSED = "400 invalid_command message must be a string";
 /** The Origin guard refused the request in its own words. */
 const GUARD_REFUSED = "400 invalid_command origin is not an api-hub origin";
 /** A host name with letters that carry case, the shape `os.hostname` reports. */
-const MIXED_CASE_HOST = "Mac-Pro.Local";
+const MIXED_CASE_HOST = "Box-1.Local";
 
 // --- startup: order, refusals, chmod ----------------------------------------
 
@@ -630,7 +625,7 @@ test("the startup order is directory, TCP bind, probe, unlink, socket bind, chmo
   const expected = [
     `mkdir:${SCRATCH}:700`,
     `mkdir:${SCRATCH}/logs:700`,
-    "listenTcp:4599@192.168.4.32",
+    "listenTcp:4599@192.0.2.5",
     `probe:${SOCKET}`,
     `unlink:${SOCKET}`,
     `listenUnix:${SOCKET}`,
@@ -639,31 +634,43 @@ test("the startup order is directory, TCP bind, probe, unlink, socket bind, chmo
   assert.deepEqual(record.order, expected);
   assert.deepEqual(
     record.logs.filter((line) => line.startsWith("api-hub listening")),
-    ["api-hub listening on 192.168.4.32:4599 as desk.local"],
+    ["api-hub listening on 192.0.2.5:4599 as desk.local"],
   );
 });
 
 test("a taken port exits nonzero with the reason in the log, before any socket work", async () => {
   const record = calls();
-  const error = new Error("EADDRINUSE: address already in use 192.168.4.32:4599");
+  const error = new Error("EADDRINUSE: address already in use 192.0.2.5:4599");
   const outcome = await start(fakeDeps(record, { httpError: error }));
   assert.deepEqual(outcome, {
     ok: false,
-    reason: "EADDRINUSE: address already in use 192.168.4.32:4599",
+    reason: "EADDRINUSE: address already in use 192.0.2.5:4599",
   });
   assert.deepEqual(record.exits, [1]);
   assert.deepEqual(record.logs, [`api-hub failed — ${error.message}`]);
   assert.deepEqual(record.order, [`mkdir:${SCRATCH}:700`, `mkdir:${SCRATCH}/logs:700`, "exit:1"]);
 });
 
-test("no non-loopback IPv4 exits with the reason no lan address", async () => {
+test("a missing config file refuses on stderr and exits", async () => {
   const record = calls();
-  const outcome = await start(fakeDeps(record, { interfaces: LOOPBACK_ONLY }));
-  assert.deepEqual(outcome, { ok: false, reason: "no lan address" });
+  const outcome = await start(fakeDeps(record, { cwd: "/no-config-here" }));
+  assert.equal(outcome.ok, false);
   assert.deepEqual(record.exits, [1]);
-  assert.deepEqual(record.logs, ["api-hub failed — no lan address"]);
-  // The directory comes first, because the reason has to reach the log.
-  assert.deepEqual(record.order, [`mkdir:${SCRATCH}:700`, `mkdir:${SCRATCH}/logs:700`, "exit:1"]);
+  assert.equal(record.errors.length, 1, JSON.stringify(record.errors));
+  assert.ok(
+    record.errors[0]?.startsWith("api-hub failed — no config at /no-config-here/"),
+    String(record.errors[0]),
+  );
+  // Nothing bound, nothing unlinked, no directory invented: only the exit.
+  assert.deepEqual(record.order, ["exit:1"]);
+});
+
+test("an invalid config file refuses on stderr and exits", async () => {
+  const record = calls();
+  const outcome = await start(fakeDeps(record, { configText: "{" }));
+  assert.equal(outcome.ok, false);
+  assert.deepEqual(record.exits, [1]);
+  assert.ok(record.errors[0]?.includes("is not valid JSON"), String(record.errors[0]));
 });
 
 test("a socket path a live hub answers is refused, and nothing is unlinked", async () => {
@@ -715,7 +722,7 @@ test("startup arms the single keepalive ticker at keepaliveMs", async () => {
   const record = calls();
   const outcome = await start(fakeDeps(record));
   assert.equal(outcome.ok, true);
-  const ticker = record.timers.filter((timer) => timer.ms === DEFAULTS.keepaliveMs);
+  const ticker = record.timers.filter((timer) => timer.ms === TUNING.keepaliveMs);
   assert.equal(ticker.length, 1);
 });
 
@@ -747,8 +754,8 @@ test("GET /api/health carries the seven  fields", async () => {
   assert.deepEqual(health, {
     protocol: PROTOCOL,
     uptime: 10_000,
-    bindAddress: "192.168.4.32",
-    advertisedName: "sams-macbook-pro.local",
+    bindAddress: "192.0.2.5",
+    advertisedName: "desk-1.local",
     bridges: 1,
     clients: 1,
     drops: 4,
@@ -1401,13 +1408,13 @@ test("an absent Origin is accepted; a foreign Origin is rejected; the hub's own 
   const env = hub();
   const socket = bridge(env);
   const acceptedOrigins = [
-    "http://sams-macbook-pro.local:4599",
-    "http://192.168.4.32:4599",
-    "http://sams-macbook-pro.local:4599/",
+    "http://desk-1.local:4599",
+    "http://192.0.2.5:4599",
+    "http://desk-1.local:4599/",
   ];
   const accepted = await chatOrigins(env, socket, acceptedOrigins);
   assert.deepEqual(accepted, [200, 200, 200]);
-  const foreign = ["http://elsewhere.local:4599", "http://192.168.4.32:9999", "null", ""];
+  const foreign = ["http://elsewhere.local:4599", "http://192.0.2.5:9999", "null", ""];
   const rejected = await Promise.all(
     foreign.map(async (origin) => {
       const res = testResponse();
@@ -1427,14 +1434,14 @@ test("the hub's own mixed-case name passes the Origin guard in every case ", asy
   const env = hub({ advertiseHost: MIXED_CASE_HOST });
   bridge(env);
   // A browser lowercases the `Origin` host, so the page loaded from
-  // `http://Mac-Pro.Local:4599` arrives as `http://mac-pro.local:4599`. Every
+  // `http://Box-1.Local:4599` arrives as `http://box-1.local:4599`. Every
   // spelling of the hub's own name is the hub's own origin.
   const own = [
-    "http://Mac-Pro.Local:4599",
-    "http://mac-pro.local:4599",
-    "http://MAC-PRO.LOCAL:4599",
-    "http://MaC-PrO.LoCaL:4599",
-    "http://mac-pro.local:4599/",
+    "http://Box-1.Local:4599",
+    "http://box-1.local:4599",
+    "http://BOX-1.LOCAL:4599",
+    "http://BoX-1.LoCaL:4599",
+    "http://box-1.local:4599/",
   ];
   const verdicts = await Promise.all(own.map(async (origin) => originVerdict(env, origin)));
   assert.deepEqual(verdicts, [
@@ -1455,8 +1462,8 @@ test("the bindAddress side of the Origin guard folds case as well ", async () =>
     "http://Desk-GW.Local:4599",
     "http://desk-gw.local:4599",
     "http://DESK-GW.LOCAL:4599",
-    "http://Mac-Pro.Local:4599",
-    "http://mac-pro.local:4599",
+    "http://Box-1.Local:4599",
+    "http://box-1.local:4599",
   ];
   const verdicts = await Promise.all(own.map(async (origin) => originVerdict(env, origin)));
   assert.deepEqual(verdicts, [
@@ -1475,8 +1482,8 @@ test("a foreign Origin is refused in every case ", async () => {
     "http://Elsewhere.Local:4599",
     "http://elsewhere.local:4599",
     "http://ELSEWHERE.LOCAL:4599",
-    "http://mac-pro.local.example:4599",
-    "http://MAC-PRO.LOCAL:9999",
+    "http://box-1.local.example:4599",
+    "http://BOX-1.LOCAL:9999",
     "null",
     "",
   ];
@@ -1728,7 +1735,7 @@ test("zero bridges arms the grace exit, and an incoming bridge connection cancel
   if (!outcome.ok) return;
   const handle = outcome.handle;
   const graceTimers = (): TestTimer[] =>
-    record.timers.filter((timer) => timer.ms === DEFAULTS.graceMs);
+    record.timers.filter((timer) => timer.ms === TUNING.graceMs);
   assert.deepEqual(graceTimers(), []);
   const socket = testSocket();
   handle.registry.attach(socket);

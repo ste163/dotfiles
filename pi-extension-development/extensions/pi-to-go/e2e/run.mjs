@@ -1,8 +1,8 @@
 /**
  * The pi-to-go end-to-end driver : real
  * gate. Plain node, no dependency, a script and not a spec — it runs a real api-hub,
- * two real `pi --mode rpc` harnesses bridged to it, and the real local model at
- * `http://192.168.4.32:8080/v1`, then asserts the whole list in order.
+ * two real `pi --mode rpc` harnesses bridged to it, and the real local model at the
+ * provider base URL the environment supplies, then asserts the whole list in order.
  *
  * Nothing here is gated or skipped: the provider is proved reachable first, and an
  * unreachable provider fails the run immediately with a non-zero exit . The
@@ -12,10 +12,11 @@
  * Scratch : everything under `pi-extension-development/.pi-to-go-e2e/`
  * (gitignored), created by this script and emptied by it. The five `PI_TO_GO_*`
  * overrides go to the api-hub and to every pi child, so nothing touches
- * `~/.pi-to-go/` and nothing touches a live hub. The scratch port is asserted free
+ * the extension's `runtime/` and nothing touches a live hub. The scratch port is asserted free
  * before anything binds it. Children run with `--mode rpc`, `--session-dir` and
- * `--agent-dir` inside the scratch tree, a scratch `models.json` declaring the
- * steambox provider at the LAN address (never the `.local` name — limit 13),
+ * `--agent-dir` inside the scratch tree, a scratch `models.json` built from the
+ * env-supplied provider base URL and model id (an address, never a `.local` name —
+ * limit 13),
  * `--no-extensions` so only what the run needs loads, and `-e` pointing at this
  * extension (plus the dialog fixture where the blocked leg needs it).
  *
@@ -41,6 +42,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { readDotEnv, resolveValue } from "./dotenv.mjs";
 import {
   appendFileSync,
   existsSync,
@@ -60,8 +62,8 @@ import { createContext, runInContext } from "node:vm";
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** `extensions/pi-to-go`: the extension this run bridges. */
 const EXT_DIR = join(HERE, "..");
-const PROJECT = join(EXT_DIR, "..", "..");
-const SCRATCH = join(PROJECT, ".pi-to-go-e2e");
+/** The extension's one runtime directory: scratch, run log and config. */
+const SCRATCH = join(EXT_DIR, "runtime", "e2e");
 
 /**
  * What the run started, in the shape a failure needs to be read: every hub with
@@ -80,7 +82,7 @@ const FIXTURE = join(EXT_DIR, "test-fixtures", "ask-dialog.ts");
  * the project's `*.log` rule gitignores it, and every line is appended synchronously,
  * so a failed run — and a run killed by a signal — leaves a readable log on disk.
  */
-const LOG_PATH = join(PROJECT, ".e2e-latest.log");
+const LOG_PATH = join(EXT_DIR, "runtime", "e2e-latest.log");
 
 /** One log line, written synchronously. A log never decides the run's outcome. */
 const appendLog = (line) => {
@@ -105,10 +107,30 @@ const err = (...args) => {
   console.error(line);
 };
 
-/** the run is always against the LAN address of the steambox host. */
-const PROVIDER_MODELS_URL = "http://192.168.4.32:8080/v1/models";
-const PROVIDER_BASE_URL = "http://192.168.4.32:8080/v1";
-const PROVIDER_MODEL = "swift-1.5-iq3_xxs";
+/**
+ * The provider is an input, never a constant. A base URL, a model id, and a label
+ * for the provider block: the run refuses to start without the first two, so no
+ * machine's address, provider name, or model is baked into this file, and a bench
+ * with a different box runs the same script by setting two variables.
+ */
+/** The provider values live beside the run, in the extension's runtime directory. */
+const ENV_FILE = join(EXT_DIR, "runtime", "env");
+const fileValues = readDotEnv(ENV_FILE);
+
+const requireProviderValue = (name) => {
+  const value = resolveValue(process.env, fileValues, name);
+  if (value !== undefined) return value;
+  console.error(
+    `pi-to-go e2e: ${name} is not set. Put it in ${ENV_FILE} (mode 600) or in the environment; the run binds nothing before it is present.`,
+  );
+  process.exit(1);
+};
+
+const PROVIDER_BASE_URL = requireProviderValue("PI_TO_GO_E2E_PROVIDER_BASE_URL");
+const PROVIDER_MODEL = requireProviderValue("PI_TO_GO_E2E_PROVIDER_MODEL");
+const PROVIDER_LABEL =
+  resolveValue(process.env, fileValues, "PI_TO_GO_E2E_PROVIDER_LABEL") ?? "lan";
+const PROVIDER_MODELS_URL = `${PROVIDER_BASE_URL.replace(/\/+$/, "")}/models`;
 
 /** The fixture command the blocked leg fires, the name `ask-dialog.ts` registers. */
 const ASK_COMMAND = "/pi-to-go-ask";
@@ -129,12 +151,12 @@ const ORIGIN_PORT = 45198;
 const PROTO_PORT = 45197;
 /**
  * The protocol tag the scratch hubs speak, the same literal the HTTP asserts read.
- * C11 moves it to "2": the frame set gained the `user` frame and `turn_end.stopped`,
+ * protocol "2": the frame set gained the `user` frame and `turn_end.stopped`,
  * and a bridge reporting anything else is refused at register.
  */
 const PROTOCOL_TAG = "2";
 /** The mixed-case advertised name the origin leg puts in play. */
-const MIXED_CASE_HOST = "Mac-Pro.Local";
+const MIXED_CASE_HOST = "Box-1.Local";
 /** The plan's default port, asserted distinct from the scratch port. */
 const DEFAULT_PORT = 4599;
 
@@ -252,7 +274,7 @@ const capture = (command, ...args) =>
  * A bridge spawns the hub detached, so those hubs are not in `started` and they outlive
  * the pi that spawned them. Each candidate is matched by its working directory: a hub
  * whose cwd is inside the scratch tree belongs to this run and nothing else, so only
- * those are killed. Foreign hubs — a hub on the default port, living under `~/.pi-to-go/`
+ * those are killed. Foreign hubs — a hub on the default port, outside this run's tree
  * — are never touched.
  */
 const sweepStaleHubs = async () => {
@@ -413,15 +435,15 @@ const makeTree = () => {
   ]) {
     mkdirSync(scratchPath(dir), { recursive: true, mode: 0o700 });
   }
-  // The scratch provider block, copied in shape from the real one: the address,
-  // never the `.local` name, and the real file's `"apiKey": "local"` dummy. No
-  // secret of any kind is written here.
+  // The scratch provider block, built from the env-supplied provider: the base URL
+  // address, never a `.local` name, and a `"apiKey": "local"` dummy matching the shape
+  // of a real local provider file. No secret of any kind is written here.
   writeFileSync(
     scratchPath("agent", "models.json"),
     `${JSON.stringify(
       {
         providers: {
-          steambox: {
+          [PROVIDER_LABEL]: {
             api: "openai-completions",
             apiKey: "local",
             baseUrl: PROVIDER_BASE_URL,
@@ -454,18 +476,31 @@ const lanAddress = () => {
   return null;
 };
 
-/** The five `PI_TO_GO_*` overrides for one leg . Nothing reaches `~/.pi-to-go/`. */
-const hubEnv = (base, host, over = {}) => ({
-  PI_TO_GO_PORT: String(over.port ?? PORT),
-  PI_TO_GO_SOCKET: scratchPath(base, "api-hub.sock"),
-  PI_TO_GO_LOG: scratchPath(base, "logs", "api-hub.log"),
-  PI_TO_GO_BIND_HOST: host,
+/**
+ * The config one leg's processes read. Written into each process's working
+ * directory, because that is where the product resolves it — the driver has no
+ * environment variable to set and no flag to pass.
+ */
+const legConfig = (base, host, over = {}) => ({
+  port: over.port ?? PORT,
+  socket: scratchPath(base, "api-hub.sock"),
+  log: scratchPath(base, "logs", "api-hub.log"),
+  bind: host,
   // The address, not the `.local` name: an mDNS lookup costs seconds here.
   // `over.advertiseHost` is the only place a *name* enters the driver, and the origin
-  // leg is exactly why: an IPv4 literal has no case, so a case-folded
-  // hostname guard is invisible while every advertised host is an address.
-  PI_TO_GO_ADVERTISE_HOST: over.advertiseHost ?? host,
+  // leg is exactly why: an IPv4 literal has no case, so a case-folded origin guard is
+  // invisible while every advertised host is an address.
+  advertise: over.advertiseHost ?? host,
 });
+
+/** Write that config into a working directory, the way a user would. */
+const writeLegConfig = (cwdDir, config) => {
+  const dir = scratchPath(cwdDir, ".pi", "extensions", "pi-to-go");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "config.json"), `${JSON.stringify(config, null, 2)}\n`, {
+    mode: 0o600,
+  });
+};
 
 const hubUrl = (host) => `http://${host}:${String(PORT)}`;
 
@@ -473,9 +508,10 @@ const hubUrl = (host) => `http://${host}:${String(PORT)}`;
 
 /** Spawn the hub detached, exactly as a bridge spawns it. */
 const startHub = (base, host, over = {}) => {
+  writeLegConfig(base, legConfig(base, host, over));
   const proc = spawn(process.execPath, [HUB_ENTRY], {
     cwd: scratchPath(base),
-    env: { ...process.env, ...hubEnv(base, host, over) },
+    env: process.env,
     detached: true,
     stdio: "ignore",
   });
@@ -536,7 +572,7 @@ const post = async (host, path, body, timeoutMs) => {
 // --- The page's one-file contract ---
 
 /**
- * The accepted PoC page's byte size, the floor the app page must clear: the C10 shell
+ * The accepted PoC page's byte size, the floor the app page must clear: the app shell
  * is the same one file, with the reducer and the shell styles added.
  */
 const PAGE_BASELINE_BYTES = 6733;
@@ -686,11 +722,11 @@ const pageReducerFacts = async (served) => {
   await sleep(0);
   const chat = byId.get("chat");
   const frames = [
-    { type: "user", at: 2, text: "Name three mountains.", origin: "bridge", reqId: "req-c11" },
+    { type: "user", at: 2, text: "Name three mountains.", origin: "bridge", reqId: "req-op1" },
     { type: "turn_start", at: 3 },
     { type: "delta", at: 4, text: "Everest, Kilimanjaro, Fuji." },
     { type: "tool", at: 5, toolCallId: "call-1", name: "bash", state: "ok" },
-    { type: "turn_end", at: 6, id: "turn-c11", stopped: "aborted" },
+    { type: "turn_end", at: 6, id: "turn-op1", stopped: "aborted" },
   ];
   // The `user` frame alone, rendered: the user line must be there before any delta.
   const opened = context.applyFrame(context.state, frames[0]);
@@ -909,7 +945,7 @@ const startChild = (name, host, base, extraExtensions) => {
     "--mode",
     "rpc",
     "--provider",
-    "steambox",
+    PROVIDER_LABEL,
     "--model",
     PROVIDER_MODEL,
     //a 262k-context local model against a 700s wall clock. The thinking level
@@ -925,9 +961,12 @@ const startChild = (name, host, base, extraExtensions) => {
     ...extensions.flatMap((path) => ["-e", path]),
     "--approve",
   ];
+  // The child resolves the config from its own working directory: the same file the
+  // hub it spawns will read, because a spawned hub inherits this cwd.
+  writeLegConfig(`h-${name}`, legConfig(base, host));
   const proc = spawn("pi", args, {
     cwd: scratchPath(`h-${name}`),
-    env: { ...process.env, ...hubEnv(base, host) },
+    env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
   const child = {
@@ -1046,6 +1085,10 @@ const run = async () => {
 
   // --- The scratch port, asserted free before anything binds it ---
   check("0-scratch-port-is-not-the-default", PORT !== DEFAULT_PORT, `scratch port ${String(PORT)}`);
+  // A hub from an earlier run exits 5s after its last bridge disconnects, so the
+  // port can still be held for a moment. Bounded wait, then the same assertion: a
+  // port that never frees is still a failure.
+  await waitForAsync("the scratch port to be free", T.hubStart, () => portStateOf(host));
   const portState = await portStateOf(host);
   check("0-scratch-port-free", portState === "free", `port ${String(PORT)}: ${portState}`);
 
@@ -1114,7 +1157,7 @@ const run = async () => {
       reducerFacts.userRows === 1 &&
       reducerFacts.emptyUserRows === 0 &&
       reducerFacts.blocks === 1 &&
-      reducerFacts.reqId === "req-c11" &&
+      reducerFacts.reqId === "req-op1" &&
       reducerFacts.asstRows === 1 &&
       reducerFacts.toolRows === 1 &&
       reducerFacts.toolText.includes("bash") &&
@@ -1164,7 +1207,7 @@ const run = async () => {
     "2-discovery-lists-both-with-live-state",
     listed.length === 2 &&
       listed.every(shapeOk) &&
-      listed.every((harness) => harness.model.provider === "steambox") &&
+      listed.every((harness) => harness.model.provider === PROVIDER_LABEL) &&
       listed.every((harness) => harness.blocked === false),
     listed
       .map((harness) => `${harness.id} ${harness.model.id} idle=${String(harness.idle)}`)
@@ -1796,7 +1839,7 @@ const run = async () => {
     harness: {
       id: "c9fak0",
       cwd: SCRATCH,
-      model: { provider: "steambox", id: PROVIDER_MODEL },
+      model: { provider: PROVIDER_LABEL, id: PROVIDER_MODEL },
       thinking: "medium",
       idle: true,
       pending: false,
@@ -1878,7 +1921,7 @@ const run = async () => {
     harness: {
       id,
       cwd: SCRATCH,
-      model: { provider: "steambox", id: PROVIDER_MODEL },
+      model: { provider: PROVIDER_LABEL, id: PROVIDER_MODEL },
       thinking: "medium",
       idle: true,
       pending: false,
@@ -1969,7 +2012,14 @@ const main = async () => {
   runStartedAt = startedAt;
   // The log opens fresh: `.e2e-latest.log` always holds the newest run, and it holds
   // it before the scratch tree is created, so a failure in `makeTree()` is readable.
-  writeFileSync(LOG_PATH, `pi-to-go e2e run started ${new Date(startedAt).toISOString()}\n`);
+  writeFileSync(
+    LOG_PATH,
+    `pi-to-go e2e run started ${new Date(startedAt).toISOString()}
+`,
+  );
+  // The run records the provider it was given, so a log names its own inputs and
+  // this file never has to.
+  log(`provider: label ${PROVIDER_LABEL}, base ${PROVIDER_BASE_URL}, model ${PROVIDER_MODEL}`);
   let failure = null;
   try {
     await run();
@@ -2012,7 +2062,9 @@ const main = async () => {
     // the run then hangs until an external `timeout` kills it.
     process.exit(1);
   }
-  if (!SCRATCH.endsWith(".pi-to-go-e2e"))
+  // The one path this run is allowed to delete: the scratch tree inside the
+  // extension's runtime directory, and nothing else.
+  if (!SCRATCH.endsWith(join("runtime", "e2e")))
     failLoudly(`refusing to remove ${SCRATCH}: not the scratch tree`);
   rmSync(SCRATCH, { recursive: true, force: true });
   log(`cleanup: scratch tree emptied (${SCRATCH} present: ${String(existsSync(SCRATCH))})`);

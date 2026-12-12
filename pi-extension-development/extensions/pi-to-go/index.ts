@@ -17,7 +17,7 @@
  *   its handler, and the bridge starts at the first `session_start` the gate admits.
  *   `pi --mode json -p --no-session` children — a subagent's shape — are excluded,
  * so a child pi never probes, spawns, connects or registers.
- * - the per-launch order C3 inherits: launcher `start()` (probe, connect or spawn),
+ * - the per-launch order is: launcher `start()` (probe, connect or spawn),
  *   `arm()` only when it spawned, `onRegistered()` once the bridge's `register` has
  *   been written, the bridge's own `retryMs` reconnect tick once the hub is gone,
  *   `checkAdvertisedName()` once per pi start, and `close()` on `session_shutdown`.
@@ -30,7 +30,7 @@
  *   the socket on its own path, so a hub that is merely unreachable for one tick
  *   costs the wiring nothing, and a hub that is *gone* is respawned by exactly one
  *   of the bridged pi processes.
- * - the desk toast (C5 ruling 2): `deps.notify` is bound to `ctx.ui.notify` at
+ * - the desk toast : `deps.notify` is bound to `ctx.ui.notify` at
  *   wiring time, behind the `ctx.hasUI` guard, so a launcher failure reason and the
  *   ready toast reach the desk. Without a UI, nothing is notified.
  * - registration on connect carrying the initial harness, so a published hub row is
@@ -43,7 +43,7 @@
  *   closes a turn a `turn_end` did not, and every `keepaliveMs` tick re-announces
  *   `state` from live reads so `pending` and `blocked` never wait for a pi event.
  * - inbound `chat`, `abort` and `history`, each answered by `bridge.ts` with a
- *   `reply` echoing the forwarded `reqId` (C2.2's correlation contract): chat
+ *   `reply` echoing the forwarded `reqId` : chat
  * through the factory-captured `pi` handle's `sendUserMessage` with
  *   `deliverAs` mapping, abort through `ctx.abort`, history through `view.buildTurns`
  *   over `ctx.sessionManager.getBranch()`. `state` is answered from `state.ts` and
@@ -63,7 +63,8 @@ import {
   bridgeActive,
   buildHubArgv,
   hubEntryPath,
-  resolveConfig,
+  loadConfig,
+  TUNING,
   selectHubInterpreter,
   type HubInterpreter,
   type PiToGoConfig,
@@ -226,7 +227,7 @@ export function buildFooterParts(state: FooterState, theme: FooterTheme): string
  * there. Passing `buildHubArgv`'s output as `args` verbatim makes the child's argv
  * `node node <entry>`: node resolves argv[1] as a script, tries to run the
  * interpreter binary as JavaScript, exits non-zero, and its error goes to an
- * ignored stderr — the hub binds nothing and writes nothing, anywhere (C5.3).
+ * ignored stderr — the hub binds nothing and writes nothing, anywhere.
  *
  * `LauncherOptions.args` is documented as argv-after-interpreter; this is the one
  * place that contract is met, and `index.spec.ts` pins that the interpreter the
@@ -234,7 +235,7 @@ export function buildFooterParts(state: FooterState, theme: FooterTheme): string
  */
 export function hubSpawnArgs(interpreter: HubInterpreter, entryPath: string): string[] {
   const argv = buildHubArgv(interpreter, entryPath);
-  // argv[0] is the interpreter; the child's argv[1] must never be it (C5.3).
+  // argv[0] is the interpreter; the child's argv[1] must never be it.
   return argv.slice(1);
 }
 
@@ -268,12 +269,24 @@ interface RenderedAddresses {
  * write all happen inside pi's own event callbacks, through the seams.
  */
 export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
-  const config: PiToGoConfig = resolveConfig({
-    env: deps.env(),
-    homeDir: deps.host.homeDir,
-    hostname: deps.host.hostname,
-    interfaces: deps.host.interfaces,
-  });
+  // The config file is required. A refusal is reported once and leaves every handler
+  // gated out: a bridge that invented a port would fight the next process that did the
+  // same, and there is no environment fallback to fall back to.
+  let config: PiToGoConfig | undefined;
+  let configError: string | null = null;
+  const ensureConfig = (): PiToGoConfig | undefined => {
+    if (config !== undefined) return config;
+    if (configError !== null) return undefined;
+    try {
+      config = loadConfig(deps.host.cwd, deps.readConfigText);
+      return config;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      configError = message;
+      deskNotify(`pi-to-go inactive — ${message}`, "error");
+      return undefined;
+    }
+  };
   const id = harnessId();
 
   let ctxRef: ExtensionContext | null = null;
@@ -289,7 +302,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   const abortHandle: PiAbortHandle = { abort: () => ctxRef?.abort() };
 
   /**
-   * The desk toast (C5 ruling 2): `deps.notify` bound to `ctx.ui.notify` at wiring
+   * The desk toast : `deps.notify` bound to `ctx.ui.notify` at wiring
    * time, behind the `ctx.hasUI` guard. The launcher's own notify path runs through
    * it, so a failure reason and the ready toast land at the desk, and a run with no
    * UI is silent. The seam is still called, so the seams stay the observable path.
@@ -334,7 +347,9 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   /** The addresses to render: the hub's `welcome` beats every local guess. */
   const addresses = (): RenderedAddresses => {
     const welcome = bridge?.addresses;
-    const port = String(config.port);
+    const resolved = ensureConfig();
+    if (resolved === undefined) return { bind: "no config", advertised: "no config" };
+    const port = String(resolved.port);
     if (welcome !== null && welcome !== undefined) {
       // `welcome` carries the bare host the hub bound; renders both as `host:port`.
       return {
@@ -344,8 +359,8 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     }
     // No welcome yet: the local config guess, which the welcome replaces when it lands.
     return {
-      bind: `${config.bindHost ?? "no lan address"}:${port}`,
-      advertised: `${config.advertiseHost}:${port}`,
+      bind: `${resolved.bindHost}:${port}`,
+      advertised: `${resolved.advertiseHost}:${port}`,
     };
   };
 
@@ -385,14 +400,14 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     const hub = launcher;
     if (current.registered && hub !== null) hub.onRegistered();
     // An unregistered bridge means the hub is out of reach: make sure the wiring's
-    // one respawn tick is armed, whatever path noticed the disconnection (C5 ruling 1).
+    // one respawn tick is armed, whatever path noticed the disconnection.
     if (!current.registered) scheduleRespawnTick();
     if (frame.type === "state") renderFooter();
   };
 
   const translator: EventTranslator = createTranslator({
-    batchMs: config.batchMs,
-    keepaliveMs: config.keepaliveMs,
+    batchMs: TUNING.batchMs,
+    keepaliveMs: TUNING.keepaliveMs,
     now: deps.now,
     setTimer: deps.setTimer,
     emit: emitFrame,
@@ -402,7 +417,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   /** Re-arm one `keepaliveMs` tick from inside the previous one: one timer, re-armed. */
   const scheduleKeepalive = (): void => {
     if (closed || keepalive !== null) return;
-    keepalive = deps.setTimer(config.keepaliveMs, () => {
+    keepalive = deps.setTimer(TUNING.keepaliveMs, () => {
       keepalive = null;
       if (closed) return;
       translator.announceState();
@@ -422,7 +437,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
    */
   const scheduleRespawnTick = (): void => {
     if (closed || respawnTick !== null) return;
-    respawnTick = deps.setTimer(config.retryMs, () => {
+    respawnTick = deps.setTimer(TUNING.retryMs, () => {
       respawnTick = null;
       const hub = launcher;
       if (closed || hub === null) return;
@@ -437,27 +452,29 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     });
   };
 
-  const launcherOptions = (): LauncherOptions => {
+  const launcherOptions = (settings: PiToGoConfig): LauncherOptions => {
     const interpreter = selectHubInterpreter(deps.host.execPath, deps.host.nodeMajor);
     return {
       command: interpreter.command,
-      // argv *after* the interpreter: `spawn.ts` prepends `command` itself (C5.3).
+      // argv *after* the interpreter: `spawn.ts` prepends `command` itself.
       args: hubSpawnArgs(interpreter, hubEntryPath()),
-      socketPath: config.socketPath,
-      logPath: config.logPath,
-      advertiseName: config.advertiseHost,
-      port: config.port,
-      spawnWaitMs: config.spawnWaitMs,
-      retryMs: config.retryMs,
-      backoffStartMs: config.backoffStartMs,
-      backoffMaxMs: config.backoffMaxMs,
+      socketPath: settings.socketPath,
+      logPath: settings.logPath,
+      advertiseName: settings.advertiseHost,
+      port: settings.port,
+      spawnWaitMs: settings.spawnWaitMs,
+      retryMs: TUNING.retryMs,
+      backoffStartMs: settings.backoffStartMs,
+      backoffMaxMs: settings.backoffMaxMs,
     };
   };
 
   /** The first `session_start` the gate admits: launch, arm, check the name, tick. */
   const launch = async (): Promise<void> => {
+    const resolved = ensureConfig();
+    if (resolved === undefined) return;
     bridge = createBridge(deps, {
-      config,
+      config: resolved,
       id,
       pid: deps.host.pid,
       harness: readHarness(),
@@ -467,7 +484,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
       readHarness,
       // The injection bookkeeping the `user` frame's `origin` and `reqId` come from:
       // the bridge notes an accepted handoff here, and the translator matches it
-      // against the text pi delivers (C11 rulings 1-2).
+      // against the text pi delivers.
       noteInjection: (text, reqId) => {
         translator.noteInjection(text, reqId);
       },
@@ -476,7 +493,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
       connect: () => bridge?.connect(),
       isRegistered: () => bridge?.registered ?? false,
     };
-    const hub = createLauncher(launcherDeps, launcherOptions(), hooks);
+    const hub = createLauncher(launcherDeps, launcherOptions(resolved), hooks);
     launcher = hub;
     try {
       await hub.start();
@@ -537,7 +554,8 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   /** Every handler records the ctx it was handed, then obeys the mode gate. */
   const gate = (ctx: ExtensionContext): boolean => {
     ctxRef = ctx;
-    return bridgeActive(ctx.mode);
+    if (!bridgeActive(ctx.mode)) return false;
+    return ensureConfig() !== undefined;
   };
 
   // The command registers unconditionally: `ctx.mode` does not exist at load time,

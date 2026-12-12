@@ -254,7 +254,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
   const launcher: HubLauncher = {
     async start(): Promise<void> {
       // Closed-guarded like every other entry: after `close()` the wiring must
-      // not be able to probe, spawn or arm anything (C4).
+      // not be able to probe, spawn or arm anything.
       if (closed) return;
       const probe = await deps.probeSocket(options.socketPath);
       if (probe.ok) {

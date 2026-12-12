@@ -29,7 +29,6 @@ interface CallLog {
   lookup: string[];
   mkdir: { path: string; mode: number }[];
   readFile: string[];
-  env: number;
   timers: string[];
   child: string[];
   socket: string[];
@@ -39,9 +38,7 @@ interface CallLog {
 
 /** The host facts a spec injects: fixed, fake, read by nothing real. */
 const fakeHost: HostFacts = {
-  homeDir: "/Users/sam",
-  hostname: "Sams-MacBook-Pro.local",
-  interfaces: { en0: [{ address: "192.168.4.49", family: "IPv4", internal: false }] },
+  cwd: "/repo",
   execPath: "/usr/local/bin/node",
   nodeMajor: 24,
   pid: 4242,
@@ -57,7 +54,6 @@ function emptyLog(): CallLog {
     lookup: [],
     mkdir: [],
     readFile: [],
-    env: 0,
     timers: [],
     child: [],
     socket: [],
@@ -168,10 +164,7 @@ function fakeDeps(log: CallLog, accepts = Number.POSITIVE_INFINITY): PiToGoDeps 
       log.readFile.push(path);
       return "api-hub failed: EADDRINUSE\n";
     },
-    env: () => {
-      log.env += 1;
-      return { PI_TO_GO_PORT: "4700" };
-    },
+    readConfigText: () => CONFIG_TEXT,
     host: fakeHost,
   };
 }
@@ -186,12 +179,21 @@ const SEAMS = [
   "lookup",
   "mkdir",
   "readFile",
-  "env",
+  "readConfigText",
   "host",
 ] as const;
 
 /** The ten callable seams. `host` is the one seam that is a record, not a function. */
 const SEAM_FUNCTIONS = SEAMS.filter((seam) => seam !== "host");
+
+/** The config file text the injected reader answers with. */
+const CONFIG_TEXT = JSON.stringify({
+  port: 4700,
+  socket: "/repo/runtime/hub.sock",
+  log: "/repo/runtime/hub.log",
+  bind: "192.0.2.10",
+  advertise: "desk.local",
+});
 
 test("defaultDeps constructs every seam: ten functions and the host record, no I/O", () => {
   const deps = defaultDeps();
@@ -231,22 +233,19 @@ test("spawn seam is called with argv and detached ignore stdio", () => {
 test("probe, lookup, mkdir and readFile seams are injected and observed", async () => {
   const log = emptyLog();
   const deps = fakeDeps(log);
-  const [probe, address, , text, env] = await Promise.all([
+  const [probe, address, , text] = await Promise.all([
     deps.probeSocket("/scratch/api-hub.sock"),
-    deps.lookup("Sams-MacBook-Pro.local"),
-    deps.mkdir("/Users/sam/.pi-to-go", STATE_DIR_MODE),
-    deps.readFile("/Users/sam/.pi-to-go/logs/api-hub.log"),
-    deps.env(),
+    deps.lookup("desk-1.local"),
+    deps.mkdir("/repo/runtime", STATE_DIR_MODE),
+    deps.readFile("/repo/runtime/hub.log"),
   ]);
   assert.deepEqual(probe, { ok: false, error: "ENOENT" });
   assert.deepEqual(address, { address: "127.0.0.1", family: 4 });
   assert.equal(text, "api-hub failed: EADDRINUSE\n");
-  assert.deepEqual(env, { PI_TO_GO_PORT: "4700" });
   assert.deepEqual(log.probe, ["/scratch/api-hub.sock"]);
-  assert.deepEqual(log.lookup, ["Sams-MacBook-Pro.local"]);
-  assert.deepEqual(log.mkdir, [{ path: "/Users/sam/.pi-to-go", mode: 0o700 }]);
-  assert.deepEqual(log.readFile, ["/Users/sam/.pi-to-go/logs/api-hub.log"]);
-  assert.equal(log.env, 1);
+  assert.deepEqual(log.lookup, ["desk-1.local"]);
+  assert.deepEqual(log.mkdir, [{ path: "/repo/runtime", mode: 0o700 }]);
+  assert.deepEqual(log.readFile, ["/repo/runtime/hub.log"]);
 });
 
 test("connect seam hands back a socket whose every hook fires", () => {
@@ -320,22 +319,13 @@ test("the seam set is closed: no seam reaches the filesystem at construction", (
   assert.deepEqual(Object.keys(deps).toSorted(), [...SEAMS].toSorted());
 });
 
-test("defaultDeps().host carries all six host facts ", () => {
+test("defaultDeps().host carries the four host facts", () => {
   const host = defaultDeps().host;
-  assert.equal(typeof host.homeDir, "string");
-  assert.equal(typeof host.hostname, "string");
+  assert.equal(typeof host.cwd, "string");
   assert.equal(typeof host.execPath, "string");
   assert.equal(host.nodeMajor, Number(process.versions.node.split(".")[0]));
   assert.equal(host.pid, process.pid);
-  assert.equal(typeof host.interfaces, "object");
-  assert.deepEqual(Object.keys(host).toSorted(), [
-    "execPath",
-    "homeDir",
-    "hostname",
-    "interfaces",
-    "nodeMajor",
-    "pid",
-  ]);
+  assert.deepEqual(Object.keys(host).toSorted(), ["cwd", "execPath", "nodeMajor", "pid"]);
 });
 
 test("the injected host record arrives exactly as the spec wrote it", () => {

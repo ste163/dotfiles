@@ -172,6 +172,6 @@ test("tailView appends the ellipsis only when text was actually cut ", () => {
 });
 
 test("the seams take the two fields the harness row carries, not a whole pi model", () => {
-  const source: ModelSource = { provider: "steambox", id: "swift-1.5" };
-  assert.deepEqual(harnessModel(source), { provider: "steambox", id: "swift-1.5" });
+  const source: ModelSource = { provider: "lan", id: "small-model" };
+  assert.deepEqual(harnessModel(source), { provider: "lan", id: "small-model" });
 });

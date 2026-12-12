@@ -1,234 +1,151 @@
-/** Config: defaults, env overrides, address rules, hub argv, mode gate. */
+/**
+ * Config resolution: one required file per working directory, no environment
+ * variables, no built-in port, socket, log, bind address or advertised name.
+ *
+ * The file read is injected, so nothing here touches disk: a spec supplies the bytes
+ * it wants and asserts the refusal or the resolved values.
+ */
 
-import assert from "node:assert/strict";
+import { strict as assert } from "node:assert";
 import { test } from "node:test";
+
 import {
-  DEFAULTS,
-  LOCAL_SUFFIX,
+  CONFIG_RELATIVE_PATH,
+  ConfigError,
+  ENVIRONMENT_KEYS,
   MIN_NODE_MAJOR,
   NODE_COMMAND,
-  NO_LAN_ADDRESS_REASON,
-  PREFERRED_INTERFACE_NAMES,
   STATUS_KEY,
+  TUNING,
   TYPE_STRIP_FLAG,
   TYPE_STRIP_FLAG_NODE_MAJOR,
   bridgeActive,
   buildHubArgv,
-  defaultLogPath,
-  defaultSocketPath,
+  configPath,
   hubEntryPath,
   isLoopback,
   isNodeExecPath,
+  loadConfig,
   needsTypeStripFlag,
-  resolveAdvertiseName,
-  resolveBindAddress,
-  resolveConfig,
   selectHubInterpreter,
-  stripLocalSuffix,
-  type ConfigInput,
   type HubInterpreter,
-  type NetworkInterfaces,
+  type PiToGoConfig,
   type RunMode,
 } from "./config.ts";
 
-const HOME = "/Users/sam";
+const CWD = "/repo/app";
 
-const interfaces: NetworkInterfaces = {
-  lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
-  en0: [
-    { address: "fe80::1", family: "IPv6", internal: false },
-    { address: "192.168.4.32", family: "IPv4", internal: false },
-  ],
-  utun3: [{ address: "10.5.0.2", family: "IPv4", internal: true }],
+/** The five required values, spelled the way a config file spells them. */
+const FILE = {
+  port: 4599,
+  socket: "/repo/app/runtime/hub.sock",
+  log: "/repo/app/runtime/hub.log",
+  bind: "192.0.2.10",
+  advertise: "desk-1.local",
 };
 
-const input: ConfigInput = {
-  env: {},
-  homeDir: HOME,
-  hostname: "Sams-MacBook-Pro.local",
-  interfaces,
-};
+/** A reader that answers with the given text, for one path only. */
+const reader =
+  (text: string) =>
+  (path: string): string => {
+    if (path !== configPath(CWD)) throw new Error(`ENOENT: no such file, open '${path}'`);
+    return text;
+  };
 
 test("STATUS_KEY is the footer slot name", () => {
   assert.equal(STATUS_KEY, "pi-to-go");
 });
 
-test("scalar defaults appear exactly as specified", () => {
-  assert.deepEqual(DEFAULTS, {
-    port: 4599,
-    batchMs: 200,
-    keepaliveMs: 15000,
-    spawnWaitMs: 3000,
-    retryMs: 2000,
-    backoffStartMs: 5000,
-    backoffMaxMs: 60000,
-    graceMs: 5000,
-    requestTimeoutMs: 5000,
-    sseQueueFrames: 1000,
-    historyTurns: 40,
-    viewTailChars: 800,
-    protocol: "2",
-  });
+test("the config file lives under the working directory", () => {
+  assert.equal(CONFIG_RELATIVE_PATH, ".pi/extensions/pi-to-go/config.json");
+  assert.equal(configPath(CWD), "/repo/app/.pi/extensions/pi-to-go/config.json");
 });
 
-test("default paths are the ~/.pi-to-go layout", () => {
-  assert.equal(defaultSocketPath(HOME), "/Users/sam/.pi-to-go/api-hub.sock");
-  assert.equal(defaultLogPath(HOME), "/Users/sam/.pi-to-go/logs/api-hub.log");
+test("the required keys are port, socket, log, bind and advertise", () => {
+  assert.deepEqual([...ENVIRONMENT_KEYS], ["port", "socket", "log", "bind", "advertise"]);
 });
 
-test("resolveConfig with no env yields defaults plus resolved addresses", () => {
-  const config = resolveConfig(input);
-  assert.equal(config.port, DEFAULTS.port);
-  assert.equal(config.batchMs, DEFAULTS.batchMs);
-  assert.equal(config.keepaliveMs, DEFAULTS.keepaliveMs);
-  assert.equal(config.spawnWaitMs, DEFAULTS.spawnWaitMs);
-  assert.equal(config.retryMs, DEFAULTS.retryMs);
-  assert.equal(config.backoffStartMs, DEFAULTS.backoffStartMs);
-  assert.equal(config.backoffMaxMs, DEFAULTS.backoffMaxMs);
-  assert.equal(config.graceMs, DEFAULTS.graceMs);
-  assert.equal(config.requestTimeoutMs, DEFAULTS.requestTimeoutMs);
-  assert.equal(config.sseQueueFrames, DEFAULTS.sseQueueFrames);
-  assert.equal(config.historyTurns, DEFAULTS.historyTurns);
-  assert.equal(config.viewTailChars, DEFAULTS.viewTailChars);
-  assert.equal(config.protocol, DEFAULTS.protocol);
-  assert.equal(config.bindHost, "192.168.4.32");
-  assert.equal(config.advertiseHost, "Sams-MacBook-Pro.local");
-  assert.equal(config.socketPath, defaultSocketPath(HOME));
-  assert.equal(config.logPath, defaultLogPath(HOME));
+test("a complete file resolves to exactly its five values plus the tuning constants", () => {
+  const config: PiToGoConfig = loadConfig(CWD, reader(JSON.stringify(FILE)));
+  assert.equal(config.port, 4599);
+  assert.equal(config.socketPath, "/repo/app/runtime/hub.sock");
+  assert.equal(config.logPath, "/repo/app/runtime/hub.log");
+  assert.equal(config.bindHost, "192.0.2.10");
+  assert.equal(config.advertiseHost, "desk-1.local");
+  for (const [key, value] of Object.entries(TUNING)) {
+    assert.equal(config[key as keyof PiToGoConfig], value, key);
+  }
 });
 
-test("PI_TO_GO_PORT changes exactly the port", () => {
-  const baseline = resolveConfig(input);
-  assert.deepEqual(resolveConfig({ ...input, env: { PI_TO_GO_PORT: "4700" } }), {
-    ...baseline,
-    port: 4700,
-  });
-});
-
-test("PI_TO_GO_SOCKET changes exactly the socket path", () => {
-  const baseline = resolveConfig(input);
-  assert.deepEqual(
-    resolveConfig({ ...input, env: { PI_TO_GO_SOCKET: "/repo/.scratch/hub.sock" } }),
-    {
-      ...baseline,
-      socketPath: "/repo/.scratch/hub.sock",
-    },
+test("a missing file is a refusal naming the path and the keys", () => {
+  assert.throws(
+    () =>
+      loadConfig(CWD, () => {
+        throw new Error("ENOENT: no such file or directory");
+      }),
+    (error: unknown) =>
+      error instanceof ConfigError &&
+      error.message.includes("/repo/app/.pi/extensions/pi-to-go/config.json") &&
+      error.message.includes("port, socket, log, bind, advertise"),
   );
 });
 
-test("PI_TO_GO_LOG changes exactly the log path", () => {
-  const baseline = resolveConfig(input);
-  assert.deepEqual(resolveConfig({ ...input, env: { PI_TO_GO_LOG: "/repo/.scratch/hub.log" } }), {
-    ...baseline,
-    logPath: "/repo/.scratch/hub.log",
-  });
+test("an empty file is a refusal, not an empty config", () => {
+  assert.throws(() => loadConfig(CWD, reader("")), /is not valid JSON/);
 });
 
-test("PI_TO_GO_BIND_HOST changes exactly the bind address", () => {
-  const baseline = resolveConfig(input);
-  assert.deepEqual(resolveConfig({ ...input, env: { PI_TO_GO_BIND_HOST: "127.0.0.1" } }), {
-    ...baseline,
-    bindHost: "127.0.0.1",
-  });
+test("an unparsable file is a refusal naming the path", () => {
+  assert.throws(() => loadConfig(CWD, reader("{")), /is not valid JSON/);
 });
 
-test("PI_TO_GO_ADVERTISE_HOST changes exactly the advertised name", () => {
-  const baseline = resolveConfig(input);
-  assert.deepEqual(
-    resolveConfig({ ...input, env: { PI_TO_GO_ADVERTISE_HOST: "steamdeck.local" } }),
-    { ...baseline, advertiseHost: "steamdeck.local" },
-  );
+test("a non-object file is a refusal", () => {
+  assert.throws(() => loadConfig(CWD, reader("[]")), /is not a JSON object/);
 });
 
-test("an override never disturbs a field it does not name", () => {
-  const baseline = resolveConfig(input);
-  const all = resolveConfig({
-    ...input,
-    env: {
-      PI_TO_GO_PORT: "4700",
-      PI_TO_GO_SOCKET: "/scratch/hub.sock",
-      PI_TO_GO_LOG: "/scratch/hub.log",
-      PI_TO_GO_BIND_HOST: "10.0.0.5",
-      PI_TO_GO_ADVERTISE_HOST: "desk.local",
-    },
-  });
-  assert.deepEqual(all, {
-    ...baseline,
-    port: 4700,
-    socketPath: "/scratch/hub.sock",
-    logPath: "/scratch/hub.log",
-    bindHost: "10.0.0.5",
-    advertiseHost: "desk.local",
-  });
-  const untouched = resolveConfig({ ...input, env: { PI_TO_GO_PORT: "not-a-number" } });
-  assert.deepEqual(untouched, baseline);
+test("every missing key is named", () => {
+  for (const key of ENVIRONMENT_KEYS) {
+    const partial: Record<string, unknown> = { ...FILE };
+    delete partial[key];
+    assert.throws(
+      () => loadConfig(CWD, reader(JSON.stringify(partial))),
+      new RegExp(`missing "${key}"`),
+      key,
+    );
+  }
 });
 
-test("resolveBindAddress prefers en0, then en1, by interface name", () => {
-  assert.equal(
-    resolveBindAddress({
-      en1: [{ address: "10.0.0.9", family: "IPv4", internal: false }],
-      en0: [{ address: "192.168.1.7", family: "IPv4", internal: false }],
-    }),
-    "192.168.1.7",
-  );
-  assert.equal(
-    resolveBindAddress({
-      en0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
-      en1: [{ address: "10.0.0.9", family: "IPv4", internal: false }],
-    }),
-    "10.0.0.9",
-  );
-  assert.deepEqual([...PREFERRED_INTERFACE_NAMES], ["en0", "en1"]);
+test("an unknown key is refused, so a typo cannot be silently ignored", () => {
+  const extra = { ...FILE, prot: 4599 };
+  assert.throws(() => loadConfig(CWD, reader(JSON.stringify(extra))), /unknown key "prot"/);
 });
 
-test("resolveBindAddress skips internal and IPv6-only interfaces", () => {
-  assert.equal(
-    resolveBindAddress({
-      lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
-      utun3: [{ address: "10.5.0.2", family: "IPv4", internal: true }],
-      en4: [{ address: "fe80::2", family: "IPv6", internal: false }],
-      vmnet8: [{ address: "192.168.99.1", family: "IPv4", internal: false }],
-    }),
-    "192.168.99.1",
-  );
+test("port must be an integer in range", () => {
+  for (const port of [0, -1, 65536, 1.5, "4599", null]) {
+    assert.throws(() => loadConfig(CWD, reader(JSON.stringify({ ...FILE, port }))), /port /);
+  }
 });
 
-test("resolveBindAddress falls back to map order, then null", () => {
-  assert.equal(
-    resolveBindAddress({
-      bridge0: [{ address: "172.16.0.3", family: "IPv4", internal: false }],
-      en123: [{ address: "192.168.50.4", family: "IPv4", internal: false }],
-    }),
-    "172.16.0.3",
-  );
-  assert.equal(resolveBindAddress({}), null);
-  assert.equal(
-    resolveBindAddress({
-      lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
-      en0: [{ address: "fe80::1", family: "IPv6", internal: false }],
-    }),
-    null,
-  );
-  assert.equal(resolveBindAddress({ en0: undefined }), null);
-  assert.equal(NO_LAN_ADDRESS_REASON, "no lan address");
+test("the four text values must be non-empty strings", () => {
+  const pairs: [string, unknown][] = [
+    ["socket", ""],
+    ["log", "   "],
+    ["bind", 7],
+    ["advertise", null],
+  ];
+  for (const [key, value] of pairs) {
+    assert.throws(
+      () => loadConfig(CWD, reader(JSON.stringify({ ...FILE, [key]: value }))),
+      new RegExp(`${key} `),
+      key,
+    );
+  }
 });
 
-test("advertised name strips one trailing .local and appends .local", () => {
-  assert.equal(LOCAL_SUFFIX, ".local");
-  assert.equal(stripLocalSuffix("Sams-MacBook-Pro.local"), "Sams-MacBook-Pro");
-  assert.equal(resolveAdvertiseName("Sams-MacBook-Pro.local"), "Sams-MacBook-Pro.local");
-  assert.equal(resolveAdvertiseName("steamdeck"), "steamdeck.local");
-  assert.equal(resolveAdvertiseName("a.local.local"), "a.local.local");
-  assert.equal(resolveAdvertiseName("box"), "box.local");
-});
-
-test("advertiseHost override wins over the hostname rule", () => {
-  const config = resolveConfig({
-    ...input,
-    env: { PI_TO_GO_ADVERTISE_HOST: "desk.example" },
-  });
-  assert.equal(config.advertiseHost, "desk.example");
+test("nothing is derived: no interface scan, no hostname rule, no home directory", () => {
+  const config = loadConfig(CWD, reader(JSON.stringify({ ...FILE, bind: "203.0.113.9" })));
+  assert.equal(config.bindHost, "203.0.113.9");
+  const other = loadConfig(CWD, reader(JSON.stringify({ ...FILE, advertise: "Box-1.Local" })));
+  assert.equal(other.advertiseHost, "Box-1.Local");
 });
 
 test("isLoopback accepts 127.0.0.1 and ::1 only", () => {
@@ -236,7 +153,7 @@ test("isLoopback accepts 127.0.0.1 and ::1 only", () => {
   for (const address of loopbacks) {
     assert.equal(isLoopback(address), true, address);
   }
-  const others = ["192.168.4.32", "10.0.0.9", "fe80::1", "127.0.0.2", "::ffff:127.0.0.1"];
+  const others = ["192.0.2.5", "10.0.0.9", "fe80::1", "127.0.0.2", "::ffff:127.0.0.1"];
   for (const address of others) {
     assert.equal(isLoopback(address), false, address);
   }

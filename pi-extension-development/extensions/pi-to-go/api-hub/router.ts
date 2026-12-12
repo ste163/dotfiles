@@ -52,7 +52,7 @@
  */
 
 import { dirname } from "node:path";
-import { NO_LAN_ADDRESS_REASON, resolveConfig, type PiToGoConfig } from "../config.ts";
+import { loadConfig, type PiToGoConfig } from "../config.ts";
 import type { BridgeReply, ChatType, ErrorCode, Frame, HubToBridge, Turn } from "../wire.ts";
 import {
   HUB_DIR_MODE,
@@ -694,12 +694,15 @@ export const SOCKET_ALREADY_LIVE = "bridge socket already live";
  * missing LAN address both exit nonzero with the reason in the log.
  */
 export async function start(deps: HubDeps): Promise<StartOutcome> {
-  const config = resolveConfig({
-    env: deps.env(),
-    homeDir: deps.homeDir(),
-    hostname: deps.hostname(),
-    interfaces: deps.interfaces(),
-  });
+  let config: PiToGoConfig;
+  try {
+    config = loadConfig(deps.cwd(), deps.readConfigText);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.writeError(`api-hub failed — ${message}`);
+    deps.exit(1);
+    return { ok: false, reason: message };
+  }
   const stateDir = dirname(config.socketPath);
   const logDir = dirname(config.logPath);
   const logLine = async (line: string): Promise<void> => {
@@ -720,11 +723,6 @@ export async function start(deps: HubDeps): Promise<StartOutcome> {
   await deps.mkdir(stateDir, HUB_DIR_MODE);
   await deps.mkdir(logDir, HUB_DIR_MODE);
 
-  if (config.bindHost === null) {
-    await logLine(`api-hub failed — ${NO_LAN_ADDRESS_REASON}`);
-    deps.exit(1);
-    return { ok: false, reason: NO_LAN_ADDRESS_REASON };
-  }
   const bindAddress = config.bindHost;
 
   let router: Router | undefined;

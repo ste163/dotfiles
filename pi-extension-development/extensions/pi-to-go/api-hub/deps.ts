@@ -18,6 +18,7 @@
  * `registry.ts` serializes the messages.
  */
 
+import { readFileSync } from "node:fs";
 import {
   appendFile,
   chmod as fsChmod,
@@ -33,8 +34,6 @@ import {
   type Server as NetServer,
   type Socket as NetSocket,
 } from "node:net";
-import { homedir, hostname, networkInterfaces } from "node:os";
-import type { NetworkInterfaces } from "../config.ts";
 
 /** Mode of the runtime state directory the hub creates. */
 export const HUB_DIR_MODE = 0o700;
@@ -58,6 +57,10 @@ export type SetTimer = (ms: number, callback: () => void) => TimerHandle;
 export type ExitProcess = (code: number) => void;
 
 /** Append one line to the hub log; the log file is created `0600`. */
+/** Last-resort refusal channel: a config refusal has no log path to write to. */
+export type WriteError = (line: string) => void;
+
+/** Append one line to a log file. */
 export type AppendLog = (path: string, line: string) => Promise<void>;
 
 /** Create a directory with an explicit mode (`0700` for the state dir). */
@@ -88,16 +91,13 @@ export interface FileStat {
 export type StatFile = (path: string) => Promise<FileStat | null>;
 
 /** Environment reader; the `PI_TO_GO_*` overrides come through it. */
-export type ReadEnv = () => Record<string, string | undefined>;
-
-/** `os.hostname` reader — the advertised-name rule needs it. */
-export type ReadHostname = () => string;
 
 /** Home-directory reader — the default socket and log paths hang off it. */
-export type ReadHomeDir = () => string;
+/** `process.cwd` reader: the config file is resolved against it. */
+export type ReadCwd = () => string;
 
-/** `os.networkInterfaces` reader; its key order is unsorted. */
-export type ReadInterfaces = () => NetworkInterfaces;
+/** Synchronous config read: resolution happens before the hub binds anything. */
+export type ReadConfigText = (path: string) => string;
 
 /**
  * One bridge connection: JSONL over a unix socket. `write` takes a complete
@@ -176,6 +176,7 @@ export interface HubDeps {
   setTimer: SetTimer;
   exit: ExitProcess;
   appendLog: AppendLog;
+  writeError: WriteError;
   mkdir: MakeDir;
   chmod: Chmod;
   unlink: Unlink;
@@ -184,10 +185,8 @@ export interface HubDeps {
   createNetServer: CreateNetServer;
   readFile: ReadFile;
   statFile: StatFile;
-  env: ReadEnv;
-  hostname: ReadHostname;
-  homeDir: ReadHomeDir;
-  interfaces: ReadInterfaces;
+  cwd: ReadCwd;
+  readConfigText: ReadConfigText;
 }
 
 function wrapSocket(socket: NetSocket): HubSocket {
@@ -368,6 +367,9 @@ export function defaultHubDeps(): HubDeps {
     exit: (code) => {
       process.exit(code);
     },
+    writeError: (line) => {
+      process.stderr.write(`${line}\n`);
+    },
     appendLog: async (path, line) => {
       await appendFile(path, `${line}\n`, { mode: HUB_FILE_MODE, encoding: "utf8" });
     },
@@ -410,9 +412,7 @@ export function defaultHubDeps(): HubDeps {
         return null;
       }
     },
-    env: () => process.env,
-    hostname: () => hostname(),
-    homeDir: () => homedir(),
-    interfaces: () => networkInterfaces(),
+    cwd: () => process.cwd(),
+    readConfigText: (path) => readFileSync(path, "utf8"),
   };
 }

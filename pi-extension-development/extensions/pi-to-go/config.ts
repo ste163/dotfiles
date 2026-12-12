@@ -1,30 +1,27 @@
 /**
- * pi-to-go configuration: the shipped defaults, the five `PI_TO_GO_*` overrides,
- * the address rules, the api-hub argv and entry-path resolver, and the mode gate.
+ * pi-to-go configuration: one required config file per working directory, the
+ * product tuning constants, the api-hub argv and entry-path resolver, and the mode
+ * gate.
  *
- * Bridge and api-hub both import this file, so it imports no pi module and no
- * bridge module — only `wire.ts` (for the protocol tag) and `node:url` /
- * `node:path`, which read nothing. It is pure: hostname, network interfaces, home
- * directory, exec path, node major and the env map all arrive as parameters, so a
- * spec needs no environment, no network and no disk. An unparsable override leaves
- * the default standing rather than producing a config with a zero timeout in it.
+ * There are no environment variables and no built-in environment values. The
+ * environment — port, socket, log, bind address, advertised name — comes from
+ * `.pi/extensions/pi-to-go/config.json` under the pi session's working directory,
+ * and a missing or invalid file is a refusal, never a fallback: a bridge or hub that
+ * silently invented a port would bind somewhere unpredictable and fight the next
+ * process that did the same.
+ *
+ * Bridge and api-hub both import this file, so it imports no pi module and no bridge
+ * module — only `wire.ts` (for the protocol tag) and `node:path`/`node:url`, which
+ * read nothing. The file read arrives as a parameter, so a spec needs no disk.
  */
 
-import { basename, join } from "node:path";
+import { join } from "node:path";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL } from "./wire.ts";
 
 /** Footer slot this extension writes. */
 export const STATUS_KEY = "pi-to-go";
-
-/** Exit reason when no non-internal IPv4 exists: the hub refuses to bind `0.0.0.0`. */
-export const NO_LAN_ADDRESS_REASON = "no lan address";
-
-/** mDNS suffix the advertised name always ends with, so every URL on the rail is resolvable. */
-export const LOCAL_SUFFIX = ".local";
-
-/** Interfaces preferred by name before any scan of the map: the real NIC on a Mac. */
-export const PREFERRED_INTERFACE_NAMES = ["en0", "en1"] as const;
 
 /** Node majors that strip types without a flag. pi 1.8.0 requires >= 22.19.0. */
 export const MIN_NODE_MAJOR = 22;
@@ -38,9 +35,41 @@ export const NODE_COMMAND = "node";
 /** Flag that enables type stripping on Node majors that need it. */
 export const TYPE_STRIP_FLAG = "--experimental-strip-types";
 
-/** The shipped scalar defaults. Every one is the value the running system reports. */
-export const DEFAULTS = {
-  port: 4599,
+/**
+ * The config file's location, relative to the working directory of the pi session
+ * (or of the api-hub process). The same expression therefore names the file a user
+ * writes for a repo and the file a test run writes for its own scratch directory.
+ */
+export const CONFIG_RELATIVE_PATH = ".pi/extensions/pi-to-go/config.json";
+
+/** The five keys the file must carry, in the order the refusal messages list them. */
+export const ENVIRONMENT_KEYS = ["port", "socket", "log", "bind", "advertise"] as const;
+
+/** One required key of the config file. */
+export type EnvironmentKey = (typeof ENVIRONMENT_KEYS)[number];
+
+/**
+ * The environment: everything a specific machine decides. No value here is derived,
+ * defaulted or guessed — each is spelled in the config file.
+ */
+export interface Environment {
+  /** TCP port the api-hub binds and advertises. */
+  port: number;
+  /** api-hub unix socket, absolute. */
+  socketPath: string;
+  /** api-hub log file, absolute. */
+  logPath: string;
+  /** Interface address the hub binds; never `0.0.0.0`. */
+  bindHost: string;
+  /** `.local` name the hub advertises and the page links to. */
+  advertiseHost: string;
+}
+
+/**
+ * Product tuning: behaviour constants that are the same on every machine, so they
+ * are not part of the environment and are not configurable.
+ */
+export const TUNING = {
   batchMs: 200,
   keepaliveMs: 15000,
   spawnWaitMs: 3000,
@@ -52,37 +81,10 @@ export const DEFAULTS = {
   sseQueueFrames: 1000,
   historyTurns: 40,
   viewTailChars: 800,
-  protocol: PROTOCOL,
 } as const;
 
-/** Runtime state directory, under the home directory. */
-export const STATE_DIR = ".pi-to-go";
-/** api-hub unix socket, relative to `STATE_DIR`. */
-export const SOCKET_FILE = "api-hub.sock";
-/** api-hub log, relative to a `logs` directory under `STATE_DIR`. */
-export const LOG_DIR = "logs";
-export const LOG_FILE = "api-hub.log";
-
-/** One address of one interface, the shape `os.networkInterfaces()` reports. */
-export interface NetworkAddress {
-  address: string;
-  family: "IPv4" | "IPv6";
-  internal: boolean;
-}
-
-/**
- * `os.networkInterfaces()` as a parameter: its key order is unsorted, so
- * vmnet/utun can precede the real NIC, and a scan in map order alone picks a
- * virtual adapter.
- */
-export type NetworkInterfaces = Readonly<Record<string, readonly NetworkAddress[] | undefined>>;
-
-/** Fully resolved runtime configuration. */
-export interface PiToGoConfig {
-  /** Bind address, null meaning "no lan address" (the api-hub exits). */
-  bindHost: string | null;
-  advertiseHost: string;
-  port: number;
+/** Fully resolved runtime configuration: the environment plus the tuning constants. */
+export interface PiToGoConfig extends Environment {
   batchMs: number;
   keepaliveMs: number;
   spawnWaitMs: number;
@@ -94,127 +96,117 @@ export interface PiToGoConfig {
   sseQueueFrames: number;
   historyTurns: number;
   viewTailChars: number;
-  socketPath: string;
-  logPath: string;
   protocol: string;
 }
 
-/** Everything config resolution reads, passed in by the caller. */
-export interface ConfigInput {
-  env: Record<string, string | undefined>;
-  homeDir: string;
-  hostname: string;
-  interfaces: NetworkInterfaces;
+/** A config refusal: the file is absent, unreadable, unparsable, or wrong in a key. */
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
 }
 
-/** First non-internal IPv4 of an interface list. */
-function firstNonInternalIpv4(addresses: readonly NetworkAddress[] | undefined): string | null {
-  if (addresses === undefined) return null;
-  for (const address of addresses) {
-    if (address.family === "IPv4" && !address.internal) return address.address;
-  }
-  return null;
+/** Absolute path of the config file for a working directory. */
+export function configPath(cwd: string): string {
+  return join(cwd, CONFIG_RELATIVE_PATH);
 }
+
+/** Read a whole UTF-8 file; the seam a spec replaces so no spec touches disk. */
+export type ReadConfigFile = (path: string) => string;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * The bind address: en0/en1 by interface name, then the first non-internal
- * IPv4 in map order. null means "no lan address", and the api-hub exits on it
- * rather than binding every interface.
+ * Validate one parsed object into an `Environment`.
+ *
+ * Every key is required and every unknown key is refused: a typo that silently did
+ * nothing would leave a hub on a port nobody expected, which is the failure this
+ * strictness exists to prevent.
  */
-export function resolveBindAddress(interfaces: NetworkInterfaces): string | null {
-  for (const name of PREFERRED_INTERFACE_NAMES) {
-    const preferred = firstNonInternalIpv4(interfaces[name]);
-    if (preferred !== null) return preferred;
+function validateEnvironment(path: string, parsed: unknown): Environment {
+  if (!isRecord(parsed)) {
+    throw new ConfigError(`config at ${path} is not a JSON object`);
   }
-  for (const addresses of Object.values(interfaces)) {
-    const found = firstNonInternalIpv4(addresses);
-    if (found !== null) return found;
+  for (const key of Object.keys(parsed)) {
+    if (!(ENVIRONMENT_KEYS as readonly string[]).includes(key)) {
+      throw new ConfigError(`config at ${path} has unknown key ${JSON.stringify(key)}`);
+    }
   }
-  return null;
-}
-
-/** Strip exactly one trailing `.local`, so the append cannot double it into `.local.local`. */
-export function stripLocalSuffix(hostname: string): string {
-  return hostname.endsWith(LOCAL_SUFFIX) ? hostname.slice(0, -LOCAL_SUFFIX.length) : hostname;
-}
-
-/** `os.hostname()` with the trailing `.local` strip, then `.local` appended. */
-export function resolveAdvertiseName(hostname: string): string {
-  return `${stripLocalSuffix(hostname)}${LOCAL_SUFFIX}`;
-}
-
-/** macOS answers a host's own `.local` name with 127.0.0.1, so loopback counts as reachable. */
-export function isLoopback(address: string): boolean {
-  return address === "127.0.0.1" || address === "::1";
-}
-
-/** Positive integer override; anything unparsable leaves the default standing. */
-function parsePositiveInt(raw: string | undefined, fallback: number): number {
-  if (raw === undefined) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return parsed;
-}
-
-/** Non-empty string override; an empty value leaves the default standing. */
-function overrideText(raw: string | undefined, fallback: string): string {
-  if (raw === undefined) return fallback;
-  const trimmed = raw.trim();
-  return trimmed === "" ? fallback : trimmed;
-}
-
-/** Default socket path: `~/.pi-to-go/api-hub.sock`. */
-export function defaultSocketPath(homeDir: string): string {
-  return join(homeDir, STATE_DIR, SOCKET_FILE);
-}
-
-/** Default log path: `~/.pi-to-go/logs/api-hub.log`. */
-export function defaultLogPath(homeDir: string): string {
-  return join(homeDir, STATE_DIR, LOG_DIR, LOG_FILE);
-}
-
-/**
- * Resolve config from injected inputs. Each of the five `PI_TO_GO_*` overrides
- * changes exactly the field it names and nothing else, so a scratch run cannot
- * inherit a stranger's port and a socket override cannot move the log.
- */
-export function resolveConfig(input: ConfigInput): PiToGoConfig {
-  const env = input.env;
-  const envBindHost = env["PI_TO_GO_BIND_HOST"];
-  const envAdvertiseHost = env["PI_TO_GO_ADVERTISE_HOST"];
+  for (const key of ENVIRONMENT_KEYS) {
+    if (!(key in parsed)) {
+      throw new ConfigError(`config at ${path} is missing ${JSON.stringify(key)}`);
+    }
+  }
+  const rawPort = parsed["port"];
+  if (
+    typeof rawPort !== "number" ||
+    !Number.isInteger(rawPort) ||
+    rawPort <= 0 ||
+    rawPort > 65535
+  ) {
+    throw new ConfigError(
+      `config at ${path} has port ${JSON.stringify(rawPort)}: expected 1-65535`,
+    );
+  }
+  const text = (key: Exclude<EnvironmentKey, "port">): string => {
+    const value = parsed[key];
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new ConfigError(
+        `config at ${path} has ${key} ${JSON.stringify(value)}: expected a non-empty string`,
+      );
+    }
+    return value;
+  };
   return {
-    bindHost:
-      envBindHost === undefined
-        ? resolveBindAddress(input.interfaces)
-        : overrideText(envBindHost, String(resolveBindAddress(input.interfaces))),
-    advertiseHost:
-      envAdvertiseHost === undefined
-        ? resolveAdvertiseName(input.hostname)
-        : overrideText(envAdvertiseHost, resolveAdvertiseName(input.hostname)),
-    port: parsePositiveInt(env["PI_TO_GO_PORT"], DEFAULTS.port),
-    batchMs: DEFAULTS.batchMs,
-    keepaliveMs: DEFAULTS.keepaliveMs,
-    spawnWaitMs: DEFAULTS.spawnWaitMs,
-    retryMs: DEFAULTS.retryMs,
-    backoffStartMs: DEFAULTS.backoffStartMs,
-    backoffMaxMs: DEFAULTS.backoffMaxMs,
-    graceMs: DEFAULTS.graceMs,
-    requestTimeoutMs: DEFAULTS.requestTimeoutMs,
-    sseQueueFrames: DEFAULTS.sseQueueFrames,
-    historyTurns: DEFAULTS.historyTurns,
-    viewTailChars: DEFAULTS.viewTailChars,
-    socketPath: overrideText(env["PI_TO_GO_SOCKET"], defaultSocketPath(input.homeDir)),
-    logPath: overrideText(env["PI_TO_GO_LOG"], defaultLogPath(input.homeDir)),
-    protocol: DEFAULTS.protocol,
+    port: rawPort,
+    socketPath: text("socket"),
+    logPath: text("log"),
+    bindHost: text("bind"),
+    advertiseHost: text("advertise"),
   };
 }
 
-/** pi's run modes, as a local literal union: this file is forbidden from importing pi, so the union is spelled here and checked where the two meet. */
+/**
+ * Resolve the runtime configuration for a working directory.
+ *
+ * The file is required. There is no default port, no socket path derived from a
+ * home directory, and no address sniffed from the machine's interfaces: those are
+ * exactly the values a process must not guess.
+ */
+export function loadConfig(cwd: string, readFile: ReadConfigFile): PiToGoConfig {
+  const path = configPath(cwd);
+  let text: string;
+  try {
+    text = readFile(path);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(
+      `no config at ${path}: create it with ${ENVIRONMENT_KEYS.join(", ")} (${reason})`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(`config at ${path} is not valid JSON: ${reason}`);
+  }
+  return { ...validateEnvironment(path, parsed), ...TUNING, protocol: PROTOCOL };
+}
+
+/** pi's run modes, as a local literal union: this file is forbidden from importing pi. */
 export type RunMode = "tui" | "rpc" | "json" | "print";
 
 /** The bridge is active in TUI and RPC runs only; a json/print pi never attaches, never spawns and never writes the footer slot. */
 export function bridgeActive(mode: RunMode): boolean {
   return mode === "tui" || mode === "rpc";
+}
+
+/** macOS answers a host's own `.local` name with 127.0.0.1, so loopback counts as reachable. */
+export function isLoopback(address: string): boolean {
+  return address === "127.0.0.1" || address === "::1";
 }
 
 /** The interpreter the spawned api-hub runs under. */

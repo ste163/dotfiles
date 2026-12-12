@@ -2,8 +2,8 @@
  * The wiring: the mode gate, the delivery paths, `blocked`, the keepalive
  * re-announce, the footer states, the `/pi-to-go` command output and shutdown
  * hygiene, plus the two C5 wiring
- * fixes: the wiring's one respawn tick (C5 ruling 1) and `deps.notify` bound to
- * `ctx.ui.notify` behind the `ctx.hasUI` guard (C5 ruling 2).
+ * fixes: the wiring's one respawn tick and `deps.notify` bound to
+ * `ctx.ui.notify` behind the `ctx.hasUI` guard.
  *
  * Deps, ctx and the pi handle are plain injected objects, so no spec touches a
  * socket, process, clock, environment, theme object, session file or disk (repo
@@ -15,7 +15,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  DEFAULTS,
+  TUNING,
   NODE_COMMAND,
   STATUS_KEY,
   TYPE_STRIP_FLAG,
@@ -23,7 +23,6 @@ import {
   buildHubArgv,
   hubEntryPath,
   needsTypeStripFlag,
-  resolveConfig,
   selectHubInterpreter,
   type HubInterpreter,
   type PiToGoConfig,
@@ -56,11 +55,23 @@ import { type AssistantPayload } from "./view.ts";
 import type { Harness, Turn } from "./wire.ts";
 
 /** The config the injected host facts resolve to, so paths are asserted as values. */
-const config: PiToGoConfig = resolveConfig({
-  env: {},
-  homeDir: "/Users/sam",
-  hostname: "mac",
-  interfaces: { en0: [{ address: "192.168.4.49", family: "IPv4", internal: false }] },
+const config: PiToGoConfig = {
+  port: 4599,
+  socketPath: "/repo/runtime/hub.sock",
+  logPath: "/repo/runtime/hub.log",
+  bindHost: "192.0.2.10",
+  advertiseHost: "desk.local",
+  protocol: "2",
+  ...TUNING,
+};
+
+/** The config file text the injected reader answers with. */
+const CONFIG_TEXT = JSON.stringify({
+  port: 4599,
+  socket: "/repo/runtime/hub.sock",
+  log: "/repo/runtime/hub.log",
+  bind: "192.0.2.10",
+  advertise: "desk.local",
 });
 
 const SOCKET = config.socketPath;
@@ -71,9 +82,7 @@ const EXEC_PATH = "/usr/local/bin/node";
 const READY = `pi-to-go ready at http://${HOST}:4599`;
 
 const fakeHost: HostFacts = {
-  homeDir: "/Users/sam",
-  hostname: "mac",
-  interfaces: { en0: [{ address: "192.168.4.49", family: "IPv4", internal: false }] },
+  cwd: "/repo",
   execPath: EXEC_PATH,
   nodeMajor: 24,
   pid: 4242,
@@ -260,7 +269,7 @@ const recordDeps = (world: World): Recorded => {
       r.reads.push(path);
       return world.logText;
     },
-    env: () => world.env,
+    readConfigText: () => CONFIG_TEXT,
     host: fakeHost,
   };
   return r;
@@ -536,7 +545,7 @@ const connectedHarness = async (options: Options = {}): Promise<Setup> => {
 
 /** A live hub answers `welcome` with the addresses it actually bound. */
 const WELCOME =
-  '{"type":"welcome","protocol":"1","bindAddress":"192.168.4.49","advertisedName":"desk.local"}';
+  '{"type":"welcome","protocol":"1","bindAddress":"192.0.2.10","advertisedName":"desk.local"}';
 
 // --- Session entries for the history path ---
 
@@ -615,7 +624,7 @@ test("the gate refuses json and print: no probe, no spawn, no connect, no toast,
         kind: "select",
       });
       s.feed('{"type":"chat","reqId":"r1","kind":"auto","message":"hello"}');
-      s.fireTimer(DEFAULTS.keepaliveMs);
+      s.fireTimer(TUNING.keepaliveMs);
       return s;
     }),
   );
@@ -626,7 +635,7 @@ test("the gate refuses json and print: no probe, no spawn, no connect, no toast,
     assert.deepEqual(s.r.notifies, []);
     assert.deepEqual(s.log.statuses, []);
     assert.deepEqual(s.h.sent, []);
-    assert.equal(s.armed(DEFAULTS.keepaliveMs), 0);
+    assert.equal(s.armed(TUNING.keepaliveMs), 0);
   }
 });
 
@@ -644,7 +653,7 @@ test("the command registers in every mode and re-checks ctx.mode in its handler"
 test("the bridge starts at the first session_start; a later one only re-announces", async () => {
   const s = await connectedHarness();
   assert.deepEqual(s.r.probes, [SOCKET]);
-  assert.equal(s.armed(DEFAULTS.keepaliveMs), 1);
+  assert.equal(s.armed(TUNING.keepaliveMs), 1);
   const before = s.lines().length;
   await s.fire("session_start", { type: "session_start", reason: "resume" });
   assert.deepEqual(s.r.probes, [SOCKET], "no second launch");
@@ -659,7 +668,7 @@ test("registration rides the connect: register carries pid, protocol and the ini
   assert.equal(register.id, harnessId());
   assert.equal(register.pid, fakeHost.pid);
   assert.equal(register.cwd, "/repo/dotfiles");
-  assert.equal(register.protocol, DEFAULTS.protocol);
+  assert.equal(register.protocol, config.protocol);
   assert.deepEqual((register.harness as Harness).model, { provider: "anthropic", id: "opus" });
   assert.equal(register.reqId, "register");
 });
@@ -670,14 +679,14 @@ test("a dead hub is spawned once, armed, and the interpreter argv is config's ",
   assert.deepEqual(s.r.spawns, [
     {
       command: EXEC_PATH,
-      // argv *after* the interpreter: `spawn.ts` prepends `command` itself (C5.3).
+      // argv *after* the interpreter: `spawn.ts` prepends `command` itself.
       args: [hubEntryPath()],
       detached: true,
       stdio: "ignore",
     },
   ]);
-  assert.equal(s.armed(DEFAULTS.spawnWaitMs), 1);
-  assert.equal(s.armed(DEFAULTS.backoffStartMs), 1);
+  assert.equal(s.armed(TUNING.spawnWaitMs), 1);
+  assert.equal(s.armed(TUNING.backoffStartMs), 1);
   assert.deepEqual(s.r.connects, [], "the launcher opens no socket");
 });
 
@@ -771,7 +780,7 @@ test("the respawn tick spawns with the same argv the launch used ", async () => 
   await s.startSession();
   const first = s.r.spawns[0];
   assert.ok(first !== undefined, "the launch spawned the dead hub");
-  assert.equal(s.fireTimer(DEFAULTS.retryMs), true, "the wiring's respawn tick fires");
+  assert.equal(s.fireTimer(TUNING.retryMs), true, "the wiring's respawn tick fires");
   await drain();
   const second = s.r.spawns[1];
   assert.ok(second !== undefined, "the tick respawned the hub");
@@ -783,7 +792,7 @@ test("the respawn tick spawns with the same argv the launch used ", async () => 
 test("a live hub is reused with no spawn, and the advertised name is checked once ", async () => {
   const s = await connectedHarness();
   assert.deepEqual(s.r.spawns, []);
-  assert.equal(s.armed(DEFAULTS.spawnWaitMs), 0);
+  assert.equal(s.armed(TUNING.spawnWaitMs), 0);
   assert.deepEqual(s.r.lookups, [HOST]);
   assert.deepEqual(s.r.notifies, [{ message: READY, level: undefined }]);
 });
@@ -793,7 +802,7 @@ test("a keepalive tick re-announces live reads with harness and drops, and re-ar
   const before = s.lines().length;
   s.state.pending = true;
   s.state.idle = false;
-  assert.equal(s.fireTimer(DEFAULTS.keepaliveMs), true);
+  assert.equal(s.fireTimer(TUNING.keepaliveMs), true);
   const line = s.lines()[before];
   assert.ok(line !== undefined);
   assert.equal(line.type, "state");
@@ -802,7 +811,7 @@ test("a keepalive tick re-announces live reads with harness and drops, and re-ar
   assert.equal(harness.pending, true, "pending moved with no pi event");
   assert.equal(harness.idle, false);
   assert.equal(line.drops, 0);
-  assert.equal(s.armed(DEFAULTS.keepaliveMs), 2, "the tick re-arms itself");
+  assert.equal(s.armed(TUNING.keepaliveMs), 2, "the tick re-arms itself");
 });
 
 // --- C5 ruling 1: the wiring's one respawn tick ---
@@ -811,30 +820,26 @@ test("the launch arms one respawn tick; an unregistered bridge probes and spawns
   const s = setup({ probeLive: false });
   await s.startSession();
   assert.equal(s.r.spawns.length, 1, "the launch spawned the dead hub once");
-  assert.equal(s.armed(DEFAULTS.retryMs), 1, "the launch arms the wiring's one respawn tick");
-  assert.equal(s.fireTimer(DEFAULTS.retryMs), true);
+  assert.equal(s.armed(TUNING.retryMs), 1, "the launch arms the wiring's one respawn tick");
+  assert.equal(s.fireTimer(TUNING.retryMs), true);
   await drain();
   assert.equal(s.r.spawns.length, 2, "nothing is listening, so the tick respawns the hub");
   assert.equal(
-    s.armed(DEFAULTS.backoffStartMs),
+    s.armed(TUNING.backoffStartMs),
     1,
     "the launch's backoff is still pending: armBackoff arms no second one",
   );
-  assert.equal(
-    s.armed(DEFAULTS.retryMs),
-    2,
-    "the tick re-arms while the bridge stays unregistered",
-  );
+  assert.equal(s.armed(TUNING.retryMs), 2, "the tick re-arms while the bridge stays unregistered");
 });
 
 test("a registered bridge spawns nothing on the tick, and the tick stops being armed ", async () => {
   const s = await connectedHarness();
-  assert.equal(s.armed(DEFAULTS.retryMs), 1);
-  assert.equal(s.fireTimer(DEFAULTS.retryMs), true);
+  assert.equal(s.armed(TUNING.retryMs), 1);
+  assert.equal(s.fireTimer(TUNING.retryMs), true);
   await drain();
   assert.deepEqual(s.r.spawns, [], "a registered bridge never spawns");
   assert.deepEqual(s.r.probes, [SOCKET], "a registered bridge never re-probes");
-  assert.equal(s.armed(DEFAULTS.retryMs), 1, "the tick is not re-armed once registered");
+  assert.equal(s.armed(TUNING.retryMs), 1, "the tick is not re-armed once registered");
 });
 
 test("the tick respawns a hub that died after registration, and the bridge re-registers ", async () => {
@@ -842,30 +847,30 @@ test("the tick respawns a hub that died after registration, and the bridge re-re
   // The hub goes away: the bridge's socket closes and it starts re-dialling on its own.
   s.r.sockets[0]?.fireClose();
   assert.equal(
-    s.armed(DEFAULTS.retryMs),
+    s.armed(TUNING.retryMs),
     2,
     "the bridge's reconnect tick arms alongside the wiring's already-armed one",
   );
   // A frame on an unregistered bridge finds the wiring's tick already armed, so one
-  // timer per owner is all the wiring arms (C5 ruling 1).
-  assert.equal(s.fireTimer(DEFAULTS.keepaliveMs), true);
-  assert.equal(s.armed(DEFAULTS.retryMs), 2, "one wiring tick, not two");
+  // timer per owner is all the wiring arms.
+  assert.equal(s.fireTimer(TUNING.keepaliveMs), true);
+  assert.equal(s.armed(TUNING.retryMs), 2, "one wiring tick, not two");
   s.world.probeLive = false;
-  assert.equal(s.fireTimer(DEFAULTS.retryMs), true, "the wiring's tick is the first armed one");
+  assert.equal(s.fireTimer(TUNING.retryMs), true, "the wiring's tick is the first armed one");
   await drain();
   assert.equal(s.r.spawns.length, 1, "the wiring's tick respawned the hub");
-  assert.equal(s.armed(DEFAULTS.retryMs), 3, "the unregistered tick re-armed itself");
+  assert.equal(s.armed(TUNING.retryMs), 3, "the unregistered tick re-armed itself");
   s.world.probeLive = true;
-  assert.equal(s.fireTimer(DEFAULTS.retryMs), true, "the bridge's reconnect tick re-dials");
+  assert.equal(s.fireTimer(TUNING.retryMs), true, "the bridge's reconnect tick re-dials");
   await drain();
   s.r.sockets.at(-1)?.fireConnect();
   const registers = s.lines().filter((line) => line.type === "register");
   assert.equal(registers.length, 2, "the re-dial re-registers on the fresh hub");
-  assert.equal(s.armed(DEFAULTS.retryMs), 3, "the re-dial arms nothing new");
-  assert.equal(s.fireTimer(DEFAULTS.retryMs), true, "the last wiring tick finds it registered");
+  assert.equal(s.armed(TUNING.retryMs), 3, "the re-dial arms nothing new");
+  assert.equal(s.fireTimer(TUNING.retryMs), true, "the last wiring tick finds it registered");
   await drain();
   assert.equal(s.r.spawns.length, 1, "registered: the tick spawns nothing");
-  assert.equal(s.armed(DEFAULTS.retryMs), 3, "registered: no further tick is armed");
+  assert.equal(s.armed(TUNING.retryMs), 3, "registered: no further tick is armed");
 });
 
 // --- C11: the `user` frame's origin and reqId reach the bridge channel ---
@@ -1133,7 +1138,7 @@ test("history answers from view.buildTurns over ctx.sessionManager.getBranch() "
   assert.equal(reply.reqId, "r4");
   assert.equal(reply.ok, true);
   const data = reply.data as { protocol: string; turns: Turn[] };
-  assert.equal(data.protocol, DEFAULTS.protocol);
+  assert.equal(data.protocol, config.protocol);
   assert.deepEqual(data.turns, [
     {
       id: "a1",
@@ -1187,7 +1192,7 @@ const footer = (overrides: Partial<FooterState> = {}): FooterState => ({
   inactive: false,
   hubFailed: false,
   id: "a3f91c",
-  url: "mac.local:4599",
+  url: "desk.local:4599",
   clients: 0,
   ...overrides,
 });
@@ -1195,21 +1200,21 @@ const footer = (overrides: Partial<FooterState> = {}): FooterState => ({
 test("buildFooterParts renders  ready state with themed segments", () => {
   const parts = buildFooterParts(footer(), theme);
   assert.equal(parts.length, 3);
-  assert.equal(plain(parts), " pi-to-go | id: a3f91c | url: mac.local:4599");
+  assert.equal(plain(parts), " pi-to-go | id: a3f91c | url: desk.local:4599");
   assert.equal(parts[0], " accent:pi-to-go");
   assert.ok(parts[1]?.includes("dim:|"), "every separator is themed");
   assert.ok(parts[1]?.includes("dim:id:") && parts[1]?.includes("accent:a3f91c"));
-  assert.ok(parts[2]?.includes("dim:url:") && parts[2]?.includes("accent:mac.local:4599"));
+  assert.ok(parts[2]?.includes("dim:url:") && parts[2]?.includes("accent:desk.local:4599"));
 });
 
 test("buildFooterParts renders one and several clients ", () => {
   assert.equal(
     plain(buildFooterParts(footer({ clients: 1 }), theme)),
-    " pi-to-go | id: a3f91c | url: mac.local:4599 | 1 client connected",
+    " pi-to-go | id: a3f91c | url: desk.local:4599 | 1 client connected",
   );
   assert.equal(
     plain(buildFooterParts(footer({ clients: 3 }), theme)),
-    " pi-to-go | id: a3f91c | url: mac.local:4599 | 3 clients connected",
+    " pi-to-go | id: a3f91c | url: desk.local:4599 | 3 clients connected",
   );
 });
 
@@ -1225,7 +1230,7 @@ test("api-hub failed drops the id and url segments and renders in error ", () =>
   assert.equal(plain(parts), " pi-to-go | api-hub failed");
   assert.ok(parts[1]?.includes("error:api-hub failed"));
   assert.equal(plain(parts).includes("a3f91c"), false);
-  assert.equal(plain(parts).includes("mac.local"), false);
+  assert.equal(plain(parts).includes("desk.local"), false);
 });
 
 test("the empty state builds nothing, which is what clears the slot ", () => {
@@ -1236,14 +1241,17 @@ test("the empty state builds nothing, which is what clears the slot ", () => {
 test("the wiring writes the footer through ctx.ui.setStatus and refreshes it on a clients push", async () => {
   const s = await connectedHarness();
   assert.equal(s.log.statuses.at(-1)?.key, STATUS_KEY);
-  assert.equal(strip(s.footerText() ?? ""), ` pi-to-go | id: ${harnessId()} | url: mac.local:4599`);
+  assert.equal(
+    strip(s.footerText() ?? ""),
+    ` pi-to-go | id: ${harnessId()} | url: desk.local:4599`,
+  );
   const writes = s.log.statuses.length;
   s.feed('{"type":"clients","count":2}');
   assert.equal(s.log.statuses.length, writes, "a clients push alone writes no footer");
   await s.fire("agent_start");
   assert.equal(
     strip(s.footerText() ?? ""),
-    ` pi-to-go | id: ${harnessId()} | url: mac.local:4599 | 2 clients connected`,
+    ` pi-to-go | id: ${harnessId()} | url: desk.local:4599 | 2 clients connected`,
   );
 });
 
@@ -1264,7 +1272,7 @@ test("an api-hub failure reason reaches ctx.ui.notify as an error toast (C5 ruli
   const s = setup({ probeLive: false });
   await s.startSession();
   s.world.logText = "api-hub failed — listen EADDRINUSE: address already in use 4599\n";
-  assert.equal(s.fireTimer(DEFAULTS.backoffStartMs), true);
+  assert.equal(s.fireTimer(TUNING.backoffStartMs), true);
   await drain();
   assert.deepEqual(s.log.notifies.at(-1), {
     message: "pi-to-go: api-hub failed — listen EADDRINUSE: address already in use 4599",
@@ -1284,7 +1292,7 @@ test("without a UI the desk is notified by nothing, and the notify seam still ru
   const s2 = setup({ probeLive: false, hasUI: false });
   await s2.startSession();
   s2.world.logText = "api-hub failed — no lan address\n";
-  assert.equal(s2.fireTimer(DEFAULTS.backoffStartMs), true);
+  assert.equal(s2.fireTimer(TUNING.backoffStartMs), true);
   await drain();
   assert.deepEqual(s2.log.notifies, [], "a failure reason reaches no desk without UI");
   assert.deepEqual(s2.r.notifies, [
@@ -1317,7 +1325,7 @@ test("the command reports both hub addresses, bridge status, clients and drops "
   const reported = (s.log.notifies.at(-1)?.message ?? "").split("\n");
   assert.deepEqual(reported, [
     `pi-to-go ${harnessId()}`,
-    "api-hub 192.168.4.49:4599  (desk.local:4599)",
+    "api-hub 192.0.2.10:4599  (desk.local:4599)",
     "bridge connected, 1 client connected, 0 drops",
   ]);
   assert.equal(reported[1]?.includes("local-guess.local"), false);
@@ -1328,7 +1336,7 @@ test("the command names the api-hub failure reason and reports a disconnected br
   await s.startSession();
   // The spawned hub's own line, written after the spawn: the post-spawn window.
   s.world.logText = "api-hub failed — listen EADDRINUSE: address already in use 4599\n";
-  assert.equal(s.fireTimer(DEFAULTS.backoffStartMs), true);
+  assert.equal(s.fireTimer(TUNING.backoffStartMs), true);
   await drain();
   assert.deepEqual(s.r.notifies.at(-1), {
     message: "pi-to-go: api-hub failed — listen EADDRINUSE: address already in use 4599",
@@ -1347,7 +1355,7 @@ test("no welcome yet renders the local config addresses, and drops count in the 
   assert.deepEqual(queued, []);
   await s.command();
   const reported = (s.log.notifies.at(-1)?.message ?? "").split("\n");
-  assert.equal(reported[1], "api-hub 192.168.4.49:4599  (mac.local:4599)");
+  assert.equal(reported[1], "api-hub 192.0.2.10:4599  (desk.local:4599)");
   assert.equal(reported[2], "bridge connected, 0 clients connected, 0 drops");
 });
 
@@ -1368,7 +1376,7 @@ test("session_shutdown clears the slot, closes the bridge, kills nothing and det
   assert.equal(s.r.spawns.length, spawns, "shutdown spawns nothing");
   assert.equal(s.handle.closed, true);
   assert.equal(
-    s.r.timers.filter((timer) => timer.ms === DEFAULTS.keepaliveMs).every((t) => t.cancelled),
+    s.r.timers.filter((timer) => timer.ms === TUNING.keepaliveMs).every((t) => t.cancelled),
     true,
   );
   await s.fire("turn_start");
@@ -1398,7 +1406,7 @@ test("a spawned hub is released, never killed: unref only, on the spawnWait tick
   const s = setup({ probeLive: false });
   await s.startSession();
   assert.equal(s.r.spawns.length, 1);
-  assert.equal(s.fireTimer(DEFAULTS.spawnWaitMs), true);
+  assert.equal(s.fireTimer(TUNING.spawnWaitMs), true);
   assert.deepEqual(s.r.childOps, ["unref"], "the child leaves with unref alone");
   s.handle.close();
   assert.deepEqual(s.r.childOps, ["unref"], "close kills nothing");
@@ -1452,24 +1460,17 @@ test("the default deps the entry body builds is the seam set a spec injects", ()
   const deps = defaultDeps();
   assert.deepEqual(Object.keys(deps).toSorted(), [
     "connectSocket",
-    "env",
     "host",
     "lookup",
     "mkdir",
     "notify",
     "now",
     "probeSocket",
+    "readConfigText",
     "readFile",
     "setTimer",
     "spawn",
   ]);
-  assert.deepEqual(Object.keys(deps.host).toSorted(), [
-    "execPath",
-    "homeDir",
-    "hostname",
-    "interfaces",
-    "nodeMajor",
-    "pid",
-  ]);
+  assert.deepEqual(Object.keys(deps.host).toSorted(), ["cwd", "execPath", "nodeMajor", "pid"]);
   assert.equal(HARNESS_ID_KEY, "piToGoHarnessId");
 });

@@ -78,7 +78,7 @@ function spy(): Spy {
 const harness: Harness = {
   id: "a1b2c3",
   cwd: "/repo/demo",
-  model: { provider: "steambox", id: "swift-1.5-iq3_xxs" },
+  model: { provider: "lan", id: "test-model" },
   thinking: "medium",
   idle: true,
   pending: false,
@@ -103,8 +103,8 @@ function registry(withSpy: Spy, nowValues = [1_700_000_000_000]) {
   let tick = 0;
   return createRegistry({
     protocol: PROTOCOL,
-    bindAddress: "192.168.4.32",
-    advertisedName: "sams-macbook-pro.local",
+    bindAddress: "192.0.2.5",
+    advertisedName: "desk-1.local",
     now: () => nowValues[tick++ % nowValues.length] ?? 0,
     log: (line) => {
       withSpy.logs.push(line);
@@ -171,8 +171,8 @@ test("registration answers welcome with the bound addresses, then the client cou
     {
       type: "welcome",
       protocol: PROTOCOL,
-      bindAddress: "192.168.4.32",
-      advertisedName: "sams-macbook-pro.local",
+      bindAddress: "192.0.2.5",
+      advertisedName: "desk-1.local",
     },
     { type: "clients", count: 0 },
   ]);

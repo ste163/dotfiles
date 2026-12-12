@@ -11,20 +11,19 @@
  * Every default is a closure, so nothing happens until a seam is called. The one
  * member `defaultDeps()` fills eagerly is `host`: the six host facts, read once
  * at construction. Reading them touches no file, no socket and no process —
- * `os.homedir`, `os.hostname` and `os.networkInterfaces` are facts the OS answers
+ * `process.cwd`, `process.execPath` and the child-process handle are facts the OS answers
  * from memory, and `process.execPath`, the node major and the pid come off the
  * process record. `index.ts` reads none of them itself: a wiring test supplies
  * every host fact, so a spec run cannot bind a real machine's addresses.
  */
 
 import { lookup as dnsLookup } from "node:dns/promises";
+import { readFileSync } from "node:fs";
 import { mkdir as fsMkdir, readFile as fsReadFile } from "node:fs/promises";
 import { spawn as childSpawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { homedir, hostname as osHostname, networkInterfaces } from "node:os";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
-import type { NetworkInterfaces } from "./config.ts";
 
 /** Child-process handle the bridge holds while it waits for `register`. */
 export interface HubChild {
@@ -110,21 +109,17 @@ export type MakeDir = (path: string, mode: number) => Promise<void>;
 export type ReadTextFile = (path: string) => Promise<string>;
 
 /** Environment reader; the `PI_TO_GO_*` overrides come through it, so a spec runs with an env it names. */
-export type ReadEnv = () => Record<string, string | undefined>;
 
 /**
- * The host facts config resolution and the bridge need, injected.
+ * The host facts the bridge needs, injected.
  *
- * `homeDir` and `interfaces` feed `resolveConfig`'s path and address rules,
- * `execPath` and `nodeMajor` feed the api-hub interpreter selection, `hostname`
- * feeds the advertised-name strip rule, and `pid` rides the `register` line. A
- * spec passes its own record, so `index.spec.ts` needs no environment, no network
- * and no process facts — and a spec run never reports the machine it ran on.
+ * `execPath` and `nodeMajor` feed the api-hub interpreter selection and `pid` rides
+ * the `register` line. A spec passes its own record, so `index.spec.ts` needs no
+ * process facts — and a spec run never reports the machine it ran on.
  */
 export interface HostFacts {
-  readonly homeDir: string;
-  readonly hostname: string;
-  readonly interfaces: NetworkInterfaces;
+  /** Working directory the config file is resolved against. */
+  readonly cwd: string;
   readonly execPath: string;
   readonly nodeMajor: number;
   readonly pid: number;
@@ -141,7 +136,8 @@ export interface PiToGoDeps {
   lookup: LookupHost;
   mkdir: MakeDir;
   readFile: ReadTextFile;
-  env: ReadEnv;
+  /** Synchronous config read: resolution happens before anything binds. */
+  readConfigText: (path: string) => string;
   /** Host facts, filled once by `defaultDeps()` and injected by every spec. */
   host: HostFacts;
 }
@@ -258,11 +254,9 @@ export function defaultDeps(): PiToGoDeps {
       await fsMkdir(path, { recursive: true, mode });
     },
     readFile: (path) => fsReadFile(path, { encoding: "utf8" }),
-    env: () => process.env,
+    readConfigText: (path) => readFileSync(path, "utf8"),
     host: {
-      homeDir: homedir(),
-      hostname: osHostname(),
-      interfaces: networkInterfaces(),
+      cwd: process.cwd(),
       execPath: process.execPath,
       nodeMajor: nodeMajor(),
       pid: process.pid,

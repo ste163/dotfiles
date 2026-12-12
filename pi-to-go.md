@@ -50,6 +50,8 @@ What the page cannot show because the wire does not carry it.
 ## Platform
 
 - No service manager integration. The hub lives and dies with pi.
+- One config file per working directory, and no environment variables. Values that
+  a second machine would need (a provider address) live in a gitignored `.env`.
 - No TLS. See Security.
 - Single machine, single interface bind. A device on another subnet sees nothing.
 - No durability: no replay of missed frames, no resume token, no stream cursor.

@@ -13,7 +13,7 @@
 
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { resolveConfig, type PiToGoConfig } from "./config.ts";
+import { TUNING, type PiToGoConfig } from "./config.ts";
 import type { BridgeSocket, HubChild, PiToGoDeps } from "./deps.ts";
 import {
   DELIVER_AS,
@@ -39,14 +39,23 @@ const usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-/** Config resolved from injected inputs, with scratch overrides. */
+/** A resolved config, spelled out: the file's five values plus the tuning constants. */
+const CONFIG_TEXT = JSON.stringify({
+  port: 4700,
+  socket: "/repo/runtime/hub.sock",
+  log: "/repo/runtime/hub.log",
+  bind: "192.0.2.10",
+  advertise: "desk.local",
+});
+
 const config = (overrides: Partial<PiToGoConfig> = {}): PiToGoConfig => ({
-  ...resolveConfig({
-    env: { PI_TO_GO_PORT: "4700", PI_TO_GO_ADVERTISE_HOST: "desk.local" },
-    homeDir: "/Users/sam",
-    hostname: "mac",
-    interfaces: { en0: [{ address: "192.168.4.49", family: "IPv4", internal: false }] },
-  }),
+  port: 4700,
+  socketPath: "/repo/runtime/hub.sock",
+  logPath: "/repo/runtime/hub.log",
+  bindHost: "192.0.2.10",
+  advertiseHost: "desk.local",
+  protocol: "2",
+  ...TUNING,
   ...overrides,
 });
 
@@ -202,7 +211,7 @@ interface Harness5 {
   sockets: FakeSocket[];
   sent: { content: string; deliverAs: DeliverAs }[];
   aborts: string[];
-  /** Every injection the bridge noted at a chat handoff: text plus the forwarded reqId (C11). */
+  /** Every injection the bridge noted at a chat handoff: text plus the forwarded reqId . */
   injections: { text: string; reqId: string | undefined }[];
 }
 
@@ -255,11 +264,9 @@ const recordDeps = (h5: Harness5, accepts = Number.POSITIVE_INFINITY): void => {
     lookup: async () => ({ address: "127.0.0.1", family: 4 }),
     mkdir: async () => {},
     readFile: async () => "",
-    env: () => ({}),
+    readConfigText: () => CONFIG_TEXT,
     host: {
-      homeDir: "/Users/sam",
-      hostname: "mac",
-      interfaces: { en0: [{ address: "192.168.4.49", family: "IPv4", internal: false }] },
+      cwd: "/repo",
       execPath: "/usr/local/bin/node",
       nodeMajor: 24,
       pid: 4242,
@@ -295,7 +302,7 @@ const setup = (
     entries,
     readHarness: () => ({ ...firstHarness, idle: false, pending: true, blocked: true }),
     // The wiring's injection bookkeeping, recorded by the spec so the handoff path is
-    // observable: this is where a `user` frame's origin and reqId come from (C11).
+    // observable: this is where a `user` frame's origin and reqId come from.
     noteInjection: (text, reqId) => {
       h5.injections.push({ text, reqId });
     },
@@ -334,7 +341,7 @@ test("connect opens the configured socket and register carries the first harness
   const { bridge, h5 } = setup();
   assert.deepEqual(h5.connects, [], "construction touches no socket");
   bridge.connect();
-  assert.deepEqual(h5.connects, ["/Users/sam/.pi-to-go/api-hub.sock"]);
+  assert.deepEqual(h5.connects, ["/repo/runtime/hub.sock"]);
   assert.equal(bridge.registered, false, "nothing is registered before the connect lands");
   h5.sockets[0]?.fireConnect();
   assert.equal(bridge.registered, true);

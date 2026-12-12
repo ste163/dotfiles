@@ -169,6 +169,13 @@
         color: var(--pi-text);
         caret-color: var(--pi-accent);
         font: inherit;
+        /* A textarea wraps, so the box grows instead of scrolling sideways; past the
+           cap it scrolls vertically and only vertically. */
+        resize: none;
+        overflow-y: hidden;
+        max-height: 40vh;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       #send {
         border: 1px solid var(--pi-accent);
@@ -241,7 +248,7 @@
     <div id="chat" aria-live="polite"></div>
     <div id="composer">
       <form id="form">
-        <input id="prompt" type="text" placeholder="one short sentence" autocomplete="off" />
+        <textarea id="prompt" rows="1" placeholder="message" autocomplete="off"></textarea>
         <button id="send" type="submit">Send</button>
         <div class="hint" id="hint" hidden>
           blocked on a terminal dialog: this message is queued as steer and delivered after the
@@ -564,7 +571,7 @@
           return next;
         }
         if (frame.type === "user") {
-          // (C11): pi's own delivery point, not a page invention. A `user` frame
+          // : pi's own delivery point, not a page invention. A `user` frame
           // inside an open turn is a mid-run steer injection appended to that turn; one
           // that arrives while nothing is open opens the turn its reply will fill.
           var userIndex = openTurnOf(next);
@@ -602,7 +609,7 @@
           // `turn_end` carries the turn's id. `stopped` reaches the stream from
           // `AssistantMessage.stopReason`; the frame declared in wire.ts carries
           // `id` only, so a missing value is read as null and prints nothing.
-          // wire.ts declares `turn_end` as `{ type, at, id, stopped }` (C11 ruling 3):
+          // wire.ts declares `turn_end` as `{ type, at, id, stopped }` :
           // the stamp is the collapsed `stopReason`, and null prints nothing.
           var closed = Object.assign({}, next.live[closing], {
             id: frame.id,
@@ -731,6 +738,7 @@
         }
         var text = elements.prompt.value;
         elements.prompt.value = "";
+        autoGrow();
         post("/api/harness/" + state.harnessId + "/chat", { type: "auto", message: text });
       }
 
@@ -792,6 +800,26 @@
         void listHarnesses();
         void listHealth();
       }
+
+      // The composer grows with its text instead of scrolling sideways: a textarea wraps,
+      // so the only limit is the 40vh cap, past which it scrolls down rather than across.
+      function autoGrow() {
+        var box = elements.prompt;
+        var cap = window.innerHeight * 0.4;
+        box.style.height = "auto";
+        box.style.height = Math.min(box.scrollHeight, cap) + "px";
+        box.style.overflowY = box.scrollHeight > cap ? "auto" : "hidden";
+      }
+
+      elements.prompt.addEventListener("input", autoGrow);
+
+      // Enter sends, as the single-line box did; Shift+Enter is a newline, which is the
+      // only reason a textarea is here at all.
+      elements.prompt.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter" || event.shiftKey) return;
+        event.preventDefault();
+        send();
+      });
 
       document.getElementById("form").addEventListener("submit", function (event) {
         event.preventDefault();
