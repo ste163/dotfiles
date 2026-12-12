@@ -1,40 +1,40 @@
 /**
  * The api-hub's bridge registry: the in-memory bridge table, the bridge-facing
- * line reader, harness fan-out and prune (pi-to-go.md §5, §9).
+ * line reader, harness fan-out and prune.
  *
  * One row per connected bridge: `id`, `pid`, `cwd`, the socket, the last harness
  * object, the protocol tag and the bridge's outbound-queue drop count. A bridge
  * is not published to `/api/harnesses` until its `register` frame has been
  * processed, and `register` carries the first harness object, so a published row
- * is never empty (§3). Prune happens on socket close, so a dead harness is
+ * is never empty . Prune happens on socket close, so a dead harness is
  * simply absent — there is no 503 path. A close only removes the row its own
  * socket owns: when the id has since re-registered on another socket, the closing
  * socket owns nothing, so it unpublishes nothing and reports nothing gone and a
- * stale socket can never close a live harness's streams (§5).
+ * stale socket can never close a live harness's streams.
  *
  * Registration is refused when the reported protocol does not match, and the
- * refusal is logged: the handshake fails closed (§5). `{ type: "clients", count }`
+ * refusal is logged: the handshake fails closed . `{ type: "clients", count }`
  * goes to a bridge on registration and on every per-harness subscribe and
  * unsubscribe change, so the desk footer shows a per-harness count, never a
- * hub-wide total (§5, §6).
+ * hub-wide total.
  *
  * A `reply` line goes to the router together with the id of the bridge that
  * answered it: the row the answering socket owns. The wire line itself stays
  * `{ reqId, ok, data } | { reqId, ok: false, error }` — no bridge message carries
- * a hub-side identity (§3).
+ * a hub-side identity.
  *
  * A `user` line becomes a `user` frame and nothing more: `wire.ts`'s validator
  * decides whether the line names a frame at all, and a line it refuses is logged
  * and dropped. The hub never coalesces, batches or reorders these frames, so a
- * client sees them in the order pi delivered the messages they report (§3, C11).
+ * client sees them in the order pi delivered the messages they report.
  *
  * The bridge never sends a `keepalive`: that tag is not in the bridge->hub
  * union, so a line carrying it is ignored here and the hub's single ticker stays
- * the only source of keepalive frames (§3).
+ * the only source of keepalive frames.
  *
- * No pi import, no `enum`, and every relative import carries `.ts` (§8 rules 1,
+ * No pi import, no `enum`, and every relative import carries `.ts` (
  * 7, 8). Sockets arrive as the injected `HubSocket` seam, so a spec drives this
- * file with a fake and binds nothing (§11).
+ * file with a fake and binds nothing.
  */
 
 import type {
@@ -53,23 +53,23 @@ export type FrameSink = (frame: Frame) => void;
 
 /** Everything the registry needs from the hub around it. */
 export interface RegistryOptions {
-  /** Protocol tag registration must match (§5). */
+  /** Protocol tag registration must match. */
   protocol: string;
-  /** Address the hub actually bound — `welcome` carries it, never a config guess (§3). */
+  /** Address the hub actually bound — `welcome` carries it, never a config guess. */
   bindAddress: string;
-  /** Advertised name, the primary address the client uses (§2). */
+  /** Advertised name, the primary address the client uses. */
   advertisedName: string;
   /** Clock for the `state` frame stamp a bridge's `state` line does not carry. */
   now: Clock;
   /** Hub log sink. */
   log: (line: string) => void;
-  /** A bridge's socket closed: the router closes that harness's streams (§5). */
+  /** A bridge's socket closed: the router closes that harness's streams. */
   onBridgeGone: (id: string) => void;
-  /** A bridge connected: any grace window is cancelled (§5). */
+  /** A bridge connected: any grace window is cancelled. */
   onConnection: () => void;
   /**
    * A `reply` line, with the id of the bridge that answered it. The `reply` line
-   * carries no bridge identity on the wire (§3), so the hub-side identity comes
+   * carries no bridge identity on the wire, so the hub-side identity comes
    * from the socket this registry owns — the router needs it to scope correlation
    * to the bridge that answered.
    */
@@ -85,7 +85,7 @@ interface BridgeRow {
   protocol: string;
   /** Last harness object seen: `register` first, then every `state` line. */
   harness: Harness;
-  /** Drop count the bridge reports in `state` (§5's second drop point). */
+  /** Drop count the bridge reports in `state`. */
   drops: number;
   /** Client streams subscribed to this harness. */
   sinks: FrameSink[];
@@ -111,13 +111,13 @@ export interface Registry {
   unsubscribe(id: string, sink: FrameSink): void;
   bridges(): number;
   clients(): number;
-  /** Sum of the drop counts the connected bridges carry (§5). */
+  /** Sum of the drop counts the connected bridges carry. */
   bridgeDrops(): number;
   /** Detach from every bridge. */
   close(): void;
 }
 
-/** Minimal shape check for a parsed line: §8 rule 3 keeps runtime checks this small. */
+/** Minimal shape check for a parsed line: keeps runtime checks this small. */
 function typedLine(value: unknown): BridgeToHub | null {
   if (typeof value !== "object" || value === null) return null;
   const type: unknown = (value as { type?: unknown }).type;
@@ -143,7 +143,7 @@ export function createRegistry(options: RegistryOptions): Registry {
 
   const register = (line: RegisterMessage, socket: HubSocket): void => {
     if (line.protocol !== options.protocol) {
-      // Handshake fails closed: refused, logged, and the socket is gone (§5).
+      // Handshake fails closed: refused, logged, and the socket is gone.
       options.log(
         `protocol mismatch: bridge ${line.id} reported ${line.protocol}, ` +
           `hub protocol is ${options.protocol} — registration refused`,
@@ -153,7 +153,7 @@ export function createRegistry(options: RegistryOptions): Registry {
     }
     const existing = bySocket.get(socket);
     // The row this id had before: a re-registration after an api-hub restart
-    // arrives on a new socket, and its client streams stay open across it (§2).
+    // arrives on a new socket, and its client streams stay open across it.
     const previous = rows.get(line.id);
     const row: BridgeRow = {
       id: line.id,
@@ -164,13 +164,13 @@ export function createRegistry(options: RegistryOptions): Registry {
       harness: line.harness,
       drops: 0,
       // A re-registration after an api-hub restart keeps the streams that are
-      // already open on this harness (§2: a bridge re-registers, clients stay).
+      // already open on this harness.
       sinks: existing?.sinks ?? previous?.sinks ?? [],
     };
     if (previous !== undefined && previous.socket !== socket) {
       // The id moved to this socket, so the socket it was on owns nothing: its
       // `bySocket` entry goes now, which is what makes its late close inert.
-      // Leaving it mapped is what let a dead socket unpublish the live row (§5).
+      // Leaving it mapped is what let a dead socket unpublish the live row.
       bySocket.delete(previous.socket);
     }
     rows.set(row.id, row);
@@ -198,7 +198,7 @@ export function createRegistry(options: RegistryOptions): Registry {
     }
     const row = bySocket.get(socket);
     if (row === undefined) {
-      // Nothing is published from an unregistered socket: no row, no frames (§3).
+      // Nothing is published from an unregistered socket: no row, no frames.
       options.log(`ignored ${line.type} from an unregistered bridge socket`);
       return;
     }
@@ -232,7 +232,7 @@ export function createRegistry(options: RegistryOptions): Registry {
       case "user": {
         // A `user` frame is forwarded exactly as it arrived: never coalesced, never
         // re-stamped, and validated by `wire.ts` — the one place the frame's shape is
-        // defined — before it can reach a client stream (§3, §5, C11).
+        // defined — before it can reach a client stream.
         const frame = userFrameOf(line);
         if (frame === null) {
           options.log(`ignored a malformed user frame from bridge ${row.id}`);
@@ -243,7 +243,7 @@ export function createRegistry(options: RegistryOptions): Registry {
       }
       case "reply": {
         // The row the answering socket owns is the bridge identity: the line
-        // itself never carries one (§3).
+        // itself never carries one.
         options.onReply(line, row.id);
         return;
       }
@@ -276,13 +276,13 @@ export function createRegistry(options: RegistryOptions): Registry {
   };
 
   const attach = (socket: HubSocket): void => {
-    // Any incoming bridge connection cancels a pending grace exit (§5).
+    // Any incoming bridge connection cancels a pending grace exit.
     options.onConnection();
     let buffer = "";
     socket.onData((chunk) => {
       buffer += chunk;
       const parts = buffer.split("\n");
-      // The tail is an incomplete line: it waits for the rest of it (§3 JSONL).
+      // The tail is an incomplete line: it waits for the rest of it.
       buffer = parts.pop() ?? "";
       for (const line of parts) acceptLine(line, socket);
     });

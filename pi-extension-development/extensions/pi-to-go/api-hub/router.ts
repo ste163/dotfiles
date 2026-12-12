@@ -1,6 +1,6 @@
 /**
  * The api-hub's HTTP and SSE surface, the request bridge, and the process
- * lifecycle (pi-to-go.md §2 API-hub lifecycle, §3 Request handling, §5).
+ * lifecycle.
  *
  * Routes: `GET /`, `GET /web/*`, `GET /api/health`, `GET /api/harnesses`,
  * `GET /api/harness/<id>/history`, `GET /api/harness/<id>/stream`,
@@ -8,17 +8,17 @@
  * harness id is 404 with the standard `{ ok: false, code, error }` body, and
  * anything that is not a route is 404 text. `history` is the only route a GET
  * forwards to a bridge: `chat` and `abort` are POST routes, so a GET on them is
- * not a route and answers 404 text with nothing forwarded (§3 "anything else is
+ * not a route and answers 404 text with nothing forwarded ("anything else is
  * 404 text").
  *
  * Requests that forward to a bridge are correlated by the bridge they were
  * forwarded to plus their `reqId`, and bounded by `requestTimeoutMs`: no reply
  * in that window means the bridge's event loop is blocked, which means pi is
- * wedged, and the client gets a 504 with code `timeout` (§3). A `reply` line is
+ * wedged, and the client gets a 504 with code `timeout` . A `reply` line is
  * scoped to the connection that answered, so a bridge never answers a request
  * that went to another bridge: a reply matching nothing on its own bridge
  * resolves nothing, is logged, and every waiting request keeps its own timeout.
- * The code mapping of §3's Objects paragraph: a bridge answer carrying
+ * The code mapping of Objects paragraph: a bridge answer carrying
  * `ok: false` — an explicit bridge-side refusal — and a bridge answer whose
  * payload cannot be used are both 502 `bridge_error`, and 504 `timeout`
  * is reserved for a bridge that did not answer at all. A bridge that disconnects
@@ -29,26 +29,26 @@
  * one of the three accepted values, and an `Origin` that is absent or one of the
  * hub's own origins, its host compared case-insensitively because a browser
  * lowercases the `Origin` host — and a failure is `invalid_command` with a 400
- * that never reaches a bridge (§5, §7). The size guard comes with them: a body past
+ * that never reaches a bridge . The size guard comes with them: a body past
  * `MAX_BODY_BYTES` is never accumulated, the request is destroyed and the answer is
- * `invalid_command` at 413, also never forwarded (§7).
+ * `invalid_command` at 413, also never forwarded.
  *
  * Per-client SSE writers hold a bounded queue of `sseQueueFrames`, drop the
  * oldest frame when it overflows, say nothing about it, and count it. A writer
  * stops handing frames to the socket the moment `write` answers false and resumes
  * on the response's own `drain` event, so a client that recovers keeps receiving
- * frames instead of sitting on a stream that stopped for good (§5). `/api/health`
+ * frames instead of sitting on a stream that stopped for good . `/api/health`
  * reports one `drops` number: this SSE counter plus the sum of the counts the
- * connected bridges carry in their `state` lines (§5). The keepalive ticker here
+ * connected bridges carry in their `state` lines . The keepalive ticker here
  * is the hub's single source; a bridge-sent keepalive is not in the bridge->hub
- * union and the registry ignores it (§3).
+ * union and the registry ignores it.
  *
  * `start(deps)` lives in this file so bind refusal, directory creation and the
  * socket chmod are reachable from a spec: startup creates the `0700` directory,
  * binds the TCP port first, connect-probes the socket path, unlinks when the
- * probe is refused, binds the socket, then chmods it `0600` explicitly (§5).
+ * probe is refused, binds the socket, then chmods it `0600` explicitly.
  * Every one of those steps is a seam in `deps.ts`, so nothing here touches a
- * real socket, a real filesystem, or a pi module (§8 rules 1 and 8, §11).
+ * real socket, a real filesystem, or a pi module.
  */
 
 import { dirname } from "node:path";
@@ -70,7 +70,7 @@ import {
 import { createRegistry, type FrameSink, type Registry } from "./registry.ts";
 import { createStaticHandler, WEB_PREFIX, WEB_ROOT } from "./static.ts";
 
-/** Headers of an SSE response, flushed before the first frame (§3). */
+/** Headers of an SSE response, flushed before the first frame. */
 export const SSE_HEADERS: Readonly<Record<string, string>> = {
   "Content-Type": "text/event-stream; charset=utf-8",
   "Cache-Control": "no-cache, no-transform",
@@ -79,9 +79,9 @@ export const SSE_HEADERS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Status per §3's five codes. `bridge_error` is the hub's code for a bridge-side
+ * Status per five codes. `bridge_error` is the hub's code for a bridge-side
  * refusal (`ok: false`) and for a bridge answer whose payload cannot be used.
- * `busy` is declared here and emitted nowhere (§3).
+ * `busy` is declared here and emitted nowhere.
  */
 export const FAILURE_STATUS: Readonly<Record<ErrorCode, number>> = {
   not_found: 404,
@@ -91,10 +91,10 @@ export const FAILURE_STATUS: Readonly<Record<ErrorCode, number>> = {
   timeout: 504,
 };
 
-/** The three `type` values a chat body may carry (§3, §4). */
+/** The three `type` values a chat body may carry. */
 export const CHAT_TYPES: readonly string[] = ["auto", "steer", "followUp"];
 
-/** The delivery kind a chat body with no `type` field gets (§3: absence defaults). */
+/** The delivery kind a chat body with no `type` field gets. */
 export const DEFAULT_CHAT_TYPE: ChatType = "auto";
 
 const JSON_HEADERS: Readonly<Record<string, string>> = {
@@ -105,12 +105,12 @@ const TEXT_PLAIN: Readonly<Record<string, string>> = {
 };
 
 /**
- * The POST body ceiling, §7's size guard. Past it a body is never accumulated: the
+ * The POST body ceiling, size guard. Past it a body is never accumulated: the
  * request is destroyed and answered `invalid_command` at this status.
  */
 export const MAX_BODY_BYTES = 64 * 1024;
 
-/** Status §7 gives the size guard; `invalid_command` keeps its 400 mapping (§3). */
+/** Status gives the size guard; `invalid_command` keeps its 400 mapping. */
 const PAYLOAD_TOO_LARGE_STATUS = 413;
 
 /** One route of the `/api` surface. */
@@ -122,19 +122,19 @@ type Route =
   | { kind: "chat"; id: string }
   | { kind: "abort"; id: string };
 
-/** What a forwarded request ends up as: the bridge's data, or a §3 code with its answer text. */
+/** What a forwarded request ends up as: the bridge's data, or a code with its answer text. */
 type ForwardOutcome = { ok: true; data: unknown } | { ok: false; code: ErrorCode; error: string };
 
-/** Answer text for a bridge that never answered (§3: the only 504). */
+/** Answer text for a bridge that never answered. */
 const NO_ANSWER_ERROR = "the harness did not answer";
 
-/** Answer text for the pending request of a bridge that disconnected (§3). */
+/** Answer text for the pending request of a bridge that disconnected. */
 const BRIDGE_GONE_ERROR = "the harness disconnected";
 
 /**
  * The pending-request key: the bridge id the request was forwarded to plus its
  * `reqId`. `reqId` alone is not an identity — two bridges can answer with the
- * same one — so correlation is always the pair (§3, §5).
+ * same one — so correlation is always the pair.
  */
 const pendingKey = (bridgeId: string, reqId: string): string => `${bridgeId}\u0000${reqId}`;
 
@@ -153,14 +153,14 @@ interface Stream {
   queue: Frame[];
   sink: FrameSink;
   closed: boolean;
-  /** A handed-off frame the client has not drained yet (§5). */
+  /** A handed-off frame the client has not drained yet. */
   inFlight: boolean;
 }
 
 /** Everything the router reads from the hub around it. */
 export interface RouterOptions {
   config: PiToGoConfig;
-  /** The address actually bound — health reports this, never a config guess (§3). */
+  /** The address actually bound — health reports this, never a config guess. */
   bindAddress: string;
   deps: HubDeps;
   registry: Registry;
@@ -172,18 +172,18 @@ export interface RouterOptions {
 export interface Router {
   /** One request. */
   handle(req: HubRequest, res: HubResponse): Promise<void>;
-  /** A `reply` line from a bridge, routed by the answering bridge id and `reqId` (§3). */
+  /** A `reply` line from a bridge, routed by the answering bridge id and `reqId`. */
   resolveReply(reply: BridgeReply, bridgeId: string): void;
-  /** A bridge socket closed: its harness's streams close with it (§5). */
+  /** A bridge socket closed: its harness's streams close with it. */
   onBridgeGone(id: string): void;
   /** Arm the hub's single keepalive ticker. */
   startTicker(): void;
-  /** Arm the grace window; called when the bridge count reaches zero (§5). */
+  /** Arm the grace window; called when the bridge count reaches zero. */
   startGrace(): void;
-  /** Cancel the grace window; any incoming bridge connection does this (§5). */
+  /** Cancel the grace window; any incoming bridge connection does this. */
   cancelGrace(): void;
   health(): HealthShape;
-  /** The hub's own SSE drop counter plus the drops the bridges carry (§5). */
+  /** The hub's own SSE drop counter plus the drops the bridges carry. */
   drops(): number;
   /** Live client streams. */
   streams(): number;
@@ -191,7 +191,7 @@ export interface Router {
   close(): void;
 }
 
-/** `GET /api/health` body (§3, §5). */
+/** `GET /api/health` body. */
 export interface HealthShape {
   protocol: string;
   uptime: number;
@@ -207,7 +207,7 @@ type GuardOutcome =
   | { ok: true; message: string; kind: ChatType }
   | { ok: false; error: string; tooLarge?: boolean };
 
-/** `Content-Type: application/json`, parameters allowed (§7). */
+/** `Content-Type: application/json`, parameters allowed. */
 function isApplicationJson(contentType: string): boolean {
   const base = (contentType.split(";")[0] ?? "").trim().toLowerCase();
   return base === "application/json";
@@ -222,7 +222,7 @@ function originHostPort(origin: string): string | null {
   return hostPort.includes(":") ? hostPort : `${hostPort}:80`;
 }
 
-/** Route shape of the `/api` surface; null means "not a route" (§3). */
+/** Route shape of the `/api` surface; null means "not a route". */
 function apiRoute(path: string): Route | null {
   const parts = path.split("/");
   if (parts.length === 3 && parts[1] === "api") {
@@ -256,21 +256,21 @@ type BodyOutcome = { ok: true; text: string } | { ok: false; tooLarge: true };
  * A POST body is read whole before its guards run, and never past
  * `MAX_BODY_BYTES`: at the ceiling accumulation stops, the request is destroyed and
  * the read resolves as too large, so an unbounded body is an allocation the client
- * can aim at the hub's heap (§7).
+ * can aim at the hub's heap.
  */
 function readBody(req: HubRequest): Promise<BodyOutcome> {
   return new Promise((resolve) => {
     let text = "";
     let tooLarge = false;
     req.onData((chunk) => {
-      // Past the ceiling the body is not accumulated any further (§7).
+      // Past the ceiling the body is not accumulated any further.
       if (tooLarge) return;
       text += chunk;
       if (text.length <= MAX_BODY_BYTES) return;
       tooLarge = true;
       text = "";
       req.destroy();
-      // Resolved here, not on `end`: a destroyed request never fires `end` (§7).
+      // Resolved here, not on `end`: a destroyed request never fires `end`.
       resolve({ ok: false, tooLarge: true });
     });
     req.onEnd(() => {
@@ -292,13 +292,13 @@ function writeJson(res: HubResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-/** "anything else -> 404 text" (§3 Static serving). */
+/** "anything else -> 404 text". */
 function writeText404(res: HubResponse): void {
   res.writeHead(404, TEXT_PLAIN);
   res.end("not found\n");
 }
 
-/** The standard `{ ok: false, code, error }` body at its §3 status. */
+/** The standard `{ ok: false, code, error }` body at its status. */
 function writeFailure(res: HubResponse, code: ErrorCode, error: string): void {
   writeJson(res, FAILURE_STATUS[code], { ok: false, code, error });
 }
@@ -327,7 +327,7 @@ export function createRouter(options: RouterOptions): Router {
   const streams = new Set<Stream>();
   /** Forwarded requests still waiting, keyed by answering bridge id + `reqId`. */
   const pending = new Map<string, Pending>();
-  // Case is folded on both sides of the guard's comparison (§7): a browser
+  // Case is folded on both sides of the guard's comparison : a browser
   // lowercases the host of the `Origin` it sends, so the page loaded from the
   // hub's own mixed-case name arrives spelled in lowercase and is the hub's own
   // origin all the same. IPv4 literals carry no case, so they are unaffected.
@@ -358,7 +358,7 @@ export function createRouter(options: RouterOptions): Router {
       if (frame === undefined) return;
       if (!stream.res.write(render(frame))) {
         // Backpressure: the frame is in flight, everything after it stays queued,
-        // and the bounded queue is what overflows (§5).
+        // and the bounded queue is what overflows.
         stream.inFlight = true;
         return;
       }
@@ -369,7 +369,7 @@ export function createRouter(options: RouterOptions): Router {
     if (stream.closed) return;
     stream.queue.push(frame);
     if (stream.queue.length > config.sseQueueFrames) {
-      // Drop-oldest, silent, counted: a slow client costs frames, never memory (§5).
+      // Drop-oldest, silent, counted: a slow client costs frames, never memory.
       stream.queue.shift();
       sseDrops += 1;
     }
@@ -419,11 +419,11 @@ export function createRouter(options: RouterOptions): Router {
     seq += 1;
     const reqId = `r${String(seq)}`;
     // Recorded with the bridge id it is forwarded to: `reqId` alone is not an
-    // identity across bridges (§3).
+    // identity across bridges.
     const key = pendingKey(id, reqId);
     return new Promise<ForwardOutcome>((resolve) => {
       const timer = deps.setTimer(config.requestTimeoutMs, () => {
-        // §3: 504 `timeout` is reserved for a bridge that did not answer at all.
+        //504 `timeout` is reserved for a bridge that did not answer at all.
         if (pending.delete(key)) {
           resolve({ ok: false, code: "timeout", error: NO_ANSWER_ERROR });
         }
@@ -437,7 +437,7 @@ export function createRouter(options: RouterOptions): Router {
     const key = pendingKey(bridgeId, reply.reqId);
     const entry = pending.get(key);
     if (entry === undefined) {
-      // §3: this bridge never received that request, so the answer correlates
+      //this bridge never received that request, so the answer correlates
       // with nothing it is allowed to answer. It resolves nothing — the requests
       // waiting on other bridges keep their own `requestTimeoutMs` and reach
       // their 504 — and the fact is logged. A late reply for a request already
@@ -453,7 +453,7 @@ export function createRouter(options: RouterOptions): Router {
       entry.resolve({ ok: true, data: reply.data });
       return;
     }
-    // §3: `ok: false` is an explicit bridge-side refusal, so the client gets 502
+    //`ok: false` is an explicit bridge-side refusal, so the client gets 502
     // `bridge_error` carrying the bridge's own `error` text.
     log(`bridge replied ok:false to ${reply.reqId} — ${reply.error}`);
     entry.resolve({ ok: false, code: "bridge_error", error: reply.error });
@@ -467,7 +467,7 @@ export function createRouter(options: RouterOptions): Router {
     const origin = originHeader(req);
     if (origin !== null) {
       const hostPort = originHostPort(origin);
-      // §7: the host comparison is case-insensitive, so the folded value is what
+      //the host comparison is case-insensitive, so the folded value is what
       // meets the folded set. A foreign host stays foreign in every case.
       if (hostPort === null || !ownOrigins.has(hostPort.toLowerCase())) {
         return { ok: false, error: "origin is not an api-hub origin" };
@@ -476,7 +476,7 @@ export function createRouter(options: RouterOptions): Router {
     if (!chatBody) return { ok: true, message: "", kind: DEFAULT_CHAT_TYPE };
     const body = await readBody(req);
     if (!body.ok) {
-      // §7: the size guard's own refusal — destroyed, answered, never forwarded.
+      //the size guard's own refusal — destroyed, answered, never forwarded.
       return {
         ok: false,
         error: `body is over ${String(MAX_BODY_BYTES)} bytes`,
@@ -511,7 +511,7 @@ export function createRouter(options: RouterOptions): Router {
     }
     const turns = turnsOf(outcome.data);
     if (turns === null) {
-      // §3: a success-flagged answer with no usable payload is a bridge answer
+      //a success-flagged answer with no usable payload is a bridge answer
       // that cannot be used — `bridge_error`, not the silence that earns 504.
       writeFailure(res, "bridge_error", "the harness did not answer with turns");
       return;
@@ -529,12 +529,12 @@ export function createRouter(options: RouterOptions): Router {
     stream.sink = (frame: Frame): void => {
       writeFrame(stream, frame);
     };
-    // Headers flush before the first frame (§3).
+    // Headers flush before the first frame.
     res.writeHead(200, SSE_HEADERS);
     res.flushHeaders();
     streams.add(stream);
     // The opening frame is the harness object cached at register — no bridge
-    // round-trip, so the stream never waits on a wedged pi (§3).
+    // round-trip, so the stream never waits on a wedged pi.
     registry.subscribe(id, stream.sink);
     writeFrame(stream, { type: "state", at: now(), payload: harness });
     res.onEnd(() => {
@@ -543,7 +543,7 @@ export function createRouter(options: RouterOptions): Router {
     // The stalled writer resumes here and nowhere else: `drain` is the response's
     // own cue that its buffer emptied, so a client that recovers keeps receiving
     // frames instead of watching a stream that stopped at its first backpressure
-    // event (§5).
+    // event.
     res.onDrain(() => {
       stream.inFlight = false;
       drain(stream);
@@ -562,7 +562,7 @@ export function createRouter(options: RouterOptions): Router {
     const guard = await guards(req, route.kind === "chat");
     if (!guard.ok) {
       if (guard.tooLarge === true) {
-        // §7: past the ceiling the answer is 413 with the guard's code, and the
+        //past the ceiling the answer is 413 with the guard's code, and the
         // body never reaches a bridge.
         writeJson(res, PAYLOAD_TOO_LARGE_STATUS, {
           ok: false,
@@ -571,7 +571,7 @@ export function createRouter(options: RouterOptions): Router {
         });
         return;
       }
-      // A guard failure is a 400 that never reaches a bridge (§5).
+      // A guard failure is a 400 that never reaches a bridge.
       writeFailure(res, "invalid_command", guard.error);
       return;
     }
@@ -612,11 +612,11 @@ export function createRouter(options: RouterOptions): Router {
         return;
       }
       if (route.kind === "history") {
-        // The one route a GET forwards to a bridge (§3).
+        // The one route a GET forwards to a bridge.
         await handleHistory(route.id, res);
         return;
       }
-      // §3: `chat` and `abort` are POST routes. A GET on them is not a route, so it
+      //`chat` and `abort` are POST routes. A GET on them is not a route, so it
       // answers 404 text and forwards nothing to a bridge.
       writeText404(res);
     }
@@ -634,9 +634,9 @@ export function createRouter(options: RouterOptions): Router {
 
   const onBridgeGone = (id: string): void => {
     // A stream whose bridge is gone closes at once: the client sees an error and
-    // retries instead of watching a stream that never moves (§5). A forwarded
+    // retries instead of watching a stream that never moves . A forwarded
     // request waiting on that bridge is answered here, not left to its timer:
-    // the answers for it can no longer arrive, so §3's `bridge_error` names the
+    // the answers for it can no longer arrive, so `bridge_error` names the
     // bridge's own disconnection, and the 504 stays reserved for a bridge that
     // is silent while it is still connected.
     for (const stream of streams) {
@@ -684,13 +684,13 @@ export interface HubHandle {
 /** `start(deps)` ends either with a live hub or with the reason it refused. */
 export type StartOutcome = { ok: true; handle: HubHandle } | { ok: false; reason: string };
 
-/** Reason for a socket path a live hub already answers (§2 single instance). */
+/** Reason for a socket path a live hub already answers. */
 export const SOCKET_ALREADY_LIVE = "bridge socket already live";
 
 /**
  * Start the api-hub: config, the `0700` directory, the TCP bind, the connect
  * probe, the stale unlink, the socket bind, the explicit `0600` chmod, then the
- * registry, the router and the single keepalive ticker (§5). A taken port and a
+ * registry, the router and the single keepalive ticker . A taken port and a
  * missing LAN address both exit nonzero with the reason in the log.
  */
 export async function start(deps: HubDeps): Promise<StartOutcome> {
@@ -716,7 +716,7 @@ export async function start(deps: HubDeps): Promise<StartOutcome> {
   };
 
   // The `0700` directory comes first: it is where the socket and the log live,
-  // and the log is where every refusal is recorded (§5, §15).
+  // and the log is where every refusal is recorded.
   await deps.mkdir(stateDir, HUB_DIR_MODE);
   await deps.mkdir(logDir, HUB_DIR_MODE);
 
@@ -738,7 +738,7 @@ export async function start(deps: HubDeps): Promise<StartOutcome> {
       router?.onBridgeGone(id);
     },
     onConnection: () => {
-      // Any incoming bridge connection cancels a pending grace exit (§5).
+      // Any incoming bridge connection cancels a pending grace exit.
       router?.cancelGrace();
     },
     onReply: (reply, bridgeId) => {
@@ -759,7 +759,7 @@ export async function start(deps: HubDeps): Promise<StartOutcome> {
   }, log);
 
   // The TCP port is bound before the socket: single instance is enforced by the
-  // bind itself, so a racing hub fails here and exits loudly (§2, §5).
+  // bind itself, so a racing hub fails here and exits loudly.
   try {
     await http.listenTcp(config.port, bindAddress);
   } catch (error) {
@@ -777,7 +777,7 @@ export async function start(deps: HubDeps): Promise<StartOutcome> {
     deps.exit(1);
     return { ok: false, reason: SOCKET_ALREADY_LIVE };
   }
-  // A stale file left by a killed hub makes `listen` fail with EADDRINUSE (§5).
+  // A stale file left by a killed hub makes `listen` fail with EADDRINUSE.
   await deps.unlink(config.socketPath);
 
   const net: NetServerHandle = deps.createNetServer((socket: HubSocket) => {
@@ -791,7 +791,7 @@ export async function start(deps: HubDeps): Promise<StartOutcome> {
     deps.exit(1);
     return { ok: false, reason };
   }
-  // Node's default socket mode is laxer than same-uid trust (§5).
+  // Node's default socket mode is laxer than same-uid trust.
   await deps.chmod(config.socketPath, HUB_FILE_MODE);
 
   await logLine(

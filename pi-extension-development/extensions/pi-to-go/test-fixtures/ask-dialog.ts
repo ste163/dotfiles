@@ -1,5 +1,5 @@
 /**
- * pi-to-go e2e fixture (pi-to-go.md §11, known limit 3): open a real
+ * pi-to-go e2e fixture : open a real
  * `ctx.ui.select` dialog on a trigger a driver can fire from RPC.
  *
  * The driver fires `pi.registerCommand` by sending a `prompt` RPC line whose text
@@ -9,8 +9,8 @@
  * blocks until the driver answers with the matching `extension_ui_response`.
  * pi's ui_prompt wrapper fires `ui_prompt_start` on the way in and
  * `ui_prompt_end` on the way out, so the bridge reports `blocked` true and then
- * cleared — the §11 `blocked` assertion with the same wrapper the real
- * permission system uses (§16 item 2).
+ * cleared — the `blocked` assertion with the same wrapper the real
+ * permission system uses.
  *
  * Nothing else: no event handlers, no state, no socket. The bridge is loaded
  * separately by the driver; this file only produces the dialog.

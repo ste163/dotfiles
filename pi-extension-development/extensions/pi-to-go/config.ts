@@ -1,13 +1,13 @@
 /**
- * pi-to-go configuration: the §10 defaults, the five `PI_TO_GO_*` overrides,
- * the address rules, the api-hub argv and entry-path resolver, and the mode
- * gate.
+ * pi-to-go configuration: the shipped defaults, the five `PI_TO_GO_*` overrides,
+ * the address rules, the api-hub argv and entry-path resolver, and the mode gate.
  *
- * Bridge and api-hub both import this file (§9 shared-code rule), so it imports
- * no pi module and no bridge module — only `wire.ts` (for the protocol tag) and
- * `node:url` / `node:path`, which read nothing. It is pure: hostname,
- * network interfaces, home directory, exec path, node major and the env map all
- * arrive as parameters, so a spec needs no environment, no network and no disk.
+ * Bridge and api-hub both import this file, so it imports no pi module and no
+ * bridge module — only `wire.ts` (for the protocol tag) and `node:url` /
+ * `node:path`, which read nothing. It is pure: hostname, network interfaces, home
+ * directory, exec path, node major and the env map all arrive as parameters, so a
+ * spec needs no environment, no network and no disk. An unparsable override leaves
+ * the default standing rather than producing a config with a zero timeout in it.
  */
 
 import { basename, join } from "node:path";
@@ -17,13 +17,13 @@ import { PROTOCOL } from "./wire.ts";
 /** Footer slot this extension writes. */
 export const STATUS_KEY = "pi-to-go";
 
-/** Exit reason when no non-internal IPv4 exists (§2). */
+/** Exit reason when no non-internal IPv4 exists: the hub refuses to bind `0.0.0.0`. */
 export const NO_LAN_ADDRESS_REASON = "no lan address";
 
-/** mDNS suffix the advertised name always ends with (§2). */
+/** mDNS suffix the advertised name always ends with, so every URL on the rail is resolvable. */
 export const LOCAL_SUFFIX = ".local";
 
-/** Interfaces preferred by name before any scan of the map (§2). */
+/** Interfaces preferred by name before any scan of the map: the real NIC on a Mac. */
 export const PREFERRED_INTERFACE_NAMES = ["en0", "en1"] as const;
 
 /** Node majors that strip types without a flag. pi 1.8.0 requires >= 22.19.0. */
@@ -38,7 +38,7 @@ export const NODE_COMMAND = "node";
 /** Flag that enables type stripping on Node majors that need it. */
 export const TYPE_STRIP_FLAG = "--experimental-strip-types";
 
-/** The §10 scalar defaults, exactly as specified. */
+/** The shipped scalar defaults. Every one is the value the running system reports. */
 export const DEFAULTS = {
   port: 4599,
   batchMs: 200,
@@ -47,7 +47,7 @@ export const DEFAULTS = {
   retryMs: 2000,
   backoffStartMs: 5000,
   backoffMaxMs: 60000,
-  graceMs: 30000,
+  graceMs: 5000,
   requestTimeoutMs: 5000,
   sseQueueFrames: 1000,
   historyTurns: 40,
@@ -55,7 +55,7 @@ export const DEFAULTS = {
   protocol: PROTOCOL,
 } as const;
 
-/** Runtime state directory, under the home directory (§15). */
+/** Runtime state directory, under the home directory. */
 export const STATE_DIR = ".pi-to-go";
 /** api-hub unix socket, relative to `STATE_DIR`. */
 export const SOCKET_FILE = "api-hub.sock";
@@ -72,7 +72,8 @@ export interface NetworkAddress {
 
 /**
  * `os.networkInterfaces()` as a parameter: its key order is unsorted, so
- * vmnet/utun can precede the real NIC (§2).
+ * vmnet/utun can precede the real NIC, and a scan in map order alone picks a
+ * virtual adapter.
  */
 export type NetworkInterfaces = Readonly<Record<string, readonly NetworkAddress[] | undefined>>;
 
@@ -117,7 +118,8 @@ function firstNonInternalIpv4(addresses: readonly NetworkAddress[] | undefined):
 
 /**
  * The bind address: en0/en1 by interface name, then the first non-internal
- * IPv4 in map order. null means "no lan address" (§2).
+ * IPv4 in map order. null means "no lan address", and the api-hub exits on it
+ * rather than binding every interface.
  */
 export function resolveBindAddress(interfaces: NetworkInterfaces): string | null {
   for (const name of PREFERRED_INTERFACE_NAMES) {
@@ -131,17 +133,17 @@ export function resolveBindAddress(interfaces: NetworkInterfaces): string | null
   return null;
 }
 
-/** Strip exactly one trailing `.local`, so the append cannot double it (§2). */
+/** Strip exactly one trailing `.local`, so the append cannot double it into `.local.local`. */
 export function stripLocalSuffix(hostname: string): string {
   return hostname.endsWith(LOCAL_SUFFIX) ? hostname.slice(0, -LOCAL_SUFFIX.length) : hostname;
 }
 
-/** `os.hostname()` with the trailing `.local` strip, then `.local` appended (§2). */
+/** `os.hostname()` with the trailing `.local` strip, then `.local` appended. */
 export function resolveAdvertiseName(hostname: string): string {
   return `${stripLocalSuffix(hostname)}${LOCAL_SUFFIX}`;
 }
 
-/** macOS answers a host's own `.local` name with 127.0.0.1, so loopback counts (§2). */
+/** macOS answers a host's own `.local` name with 127.0.0.1, so loopback counts as reachable. */
 export function isLoopback(address: string): boolean {
   return address === "127.0.0.1" || address === "::1";
 }
@@ -173,7 +175,8 @@ export function defaultLogPath(homeDir: string): string {
 
 /**
  * Resolve config from injected inputs. Each of the five `PI_TO_GO_*` overrides
- * changes exactly the field it names and nothing else (§10).
+ * changes exactly the field it names and nothing else, so a scratch run cannot
+ * inherit a stranger's port and a socket override cannot move the log.
  */
 export function resolveConfig(input: ConfigInput): PiToGoConfig {
   const env = input.env;
@@ -206,10 +209,10 @@ export function resolveConfig(input: ConfigInput): PiToGoConfig {
   };
 }
 
-/** pi's run modes (§8 rule 7 forces a local literal union: §9 bans a pi import here). */
+/** pi's run modes, as a local literal union: this file is forbidden from importing pi, so the union is spelled here and checked where the two meet. */
 export type RunMode = "tui" | "rpc" | "json" | "print";
 
-/** The bridge is active in TUI and RPC runs only; a json/print pi never attaches (§15). */
+/** The bridge is active in TUI and RPC runs only; a json/print pi never attaches, never spawns and never writes the footer slot. */
 export function bridgeActive(mode: RunMode): boolean {
   return mode === "tui" || mode === "rpc";
 }
@@ -228,7 +231,8 @@ export function isNodeExecPath(execPath: string): boolean {
 
 /**
  * `process.execPath` when it is node; otherwise plain `node` from PATH, whose
- * major is asserted before spawn (§10).
+ * major is asserted before spawn, because a PATH node older than the type
+ * stripper cannot run the hub at all.
  */
 export function selectHubInterpreter(execPath: string, nodeMajor: number): HubInterpreter {
   return { command: isNodeExecPath(execPath) ? execPath : NODE_COMMAND, major: nodeMajor };
@@ -242,7 +246,8 @@ export function needsTypeStripFlag(major: number): boolean {
 /**
  * The argv the detached api-hub is spawned with: interpreter, the
  * type-stripping flag only where the running major needs it, then the entry
- * path. The major is asserted here, before any spawn (§10).
+ * path. The major is asserted here, before any spawn, so an unusable interpreter
+ * fails with a message naming it instead of leaving a child that dies silently.
  */
 export function buildHubArgv(interpreter: HubInterpreter, entryPath: string): string[] {
   if (interpreter.major < MIN_NODE_MAJOR) {
@@ -260,7 +265,8 @@ export function buildHubArgv(interpreter: HubInterpreter, entryPath: string): st
 /**
  * Absolute path of the api-hub entry, resolved from this module's own URL:
  * `__dirname` does not exist in type-stripped ESM, and the extension is loaded
- * through a symlink that jiti may wrap differently (§9).
+ * through a symlink that jiti may wrap differently, so any other resolution
+ * points the spawn at a path that is not the hub.
  */
 export function hubEntryPath(): string {
   return fileURLToPath(new URL("api-hub/index.ts", import.meta.url));

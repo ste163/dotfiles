@@ -6,10 +6,10 @@
     <title>pi-to-go</title>
     <style>
       /*
-        The palette is the pi theme's tokens, hard-coded. §3 says the page is a proof
+        The palette is the pi theme's tokens, hard-coded.  says the page is a proof
         of the backend served same-origin by the api-hub, so there is no theme
         endpoint to negotiate with and no asset to fetch: the colours live here, in the
-        one style block this page is allowed. Plain text, no markdown — §3 exposes
+        one style block this page is allowed. Plain text, no markdown —  exposes
         text blocks only, so a renderer would have nothing true to render.
       */
       :root {
@@ -141,7 +141,7 @@
       .tool .chip.running {
         color: var(--pi-subtle);
       }
-      /* `stopped: null` prints nothing: §3 collapses length, toolUse, deferred and
+      /* `stopped: null` prints nothing: collapses length, toolUse, deferred and
          pending to null, so a normal tool-use turn ending is not an outcome. */
       .stop {
         color: var(--pi-warning);
@@ -176,9 +176,9 @@
         color: var(--pi-accent);
         font: inherit;
       }
-      /* §4: a chat sent while `blocked` is queued as `steer`, never rejected, so Send
+      /* a chat sent while `blocked` is queued as `steer`, never rejected, so Send
          stays enabled and the hint says where the answer is: the dialog is answered at
-         the desk, never from the page (§7). */
+         the desk, never from the page. */
       .hint {
         grid-column: 1 / -1;
         color: var(--pi-muted);
@@ -206,7 +206,7 @@
       .clients {
         color: var(--pi-muted);
       }
-      /* §6's footer row, replicated: `pi-to-go | id: … | url: … | N client(s) …`. The
+      /* footer row, replicated: `pi-to-go | id: … | url: … | N client(s) …`. The
          header carries the same facts as a panel; the duplication is the design. */
       #footer {
         background: var(--pi-surface);
@@ -245,7 +245,7 @@
         <button id="send" type="submit">Send</button>
         <div class="hint" id="hint" hidden>
           blocked on a terminal dialog: this message is queued as steer and delivered after the
-          current turn finishes (§4) — answer the dialog at the desk (§7)
+          current turn finishes — answer the dialog at the desk
         </div>
       </form>
     </div>
@@ -256,23 +256,23 @@
     <div id="footer"></div>
     <div id="log"></div>
     <script>
-      // pi-to-go.md §3: one hand-written page, served same-origin by the api-hub, with
+      //one hand-written page, served same-origin by the api-hub, with
       // no link element, no script-src attribute, no external URL and no build step.
-      // Same-origin is also the whole security story (§7): the browser sets `Origin` on
+      // Same-origin is also the whole security story : the browser sets `Origin` on
       // its own and the POST bodies declare `Content-Type: application/json`, which is
       // the guard the hub checks. The page is the harness's remote front end: it can
       // read the conversation and hand a prompt over, and it can see a dialog — never
-      // answer one (§7).
+      // answer one.
       "use strict";
 
       var KEEPALIVE_MS = 15000;
-      // §3 Recovery: a half-open TCP connection fires no EventSource error, so the
+      // Recovery: a half-open TCP connection fires no EventSource error, so the
       // client closes and reopens the stream when it has heard nothing for three
       // keepalive intervals. The multiplier and the comparison live here, in the
       // client, and they are compared on `visibilitychange`, not on a live timer,
       // because background tabs throttle timers.
       var WATCHDOG_MULTIPLIER = 3;
-      // The rail is the live list of harnesses (§3's `GET /api/harnesses`). `state`
+      // The rail is the live list of harnesses . `state`
       // frames keep the *selected* harness fresh, and nothing keeps an unselected row
       // fresh, so the rail is re-polled on its own interval.
       var RAIL_POLL_MS = 5000;
@@ -289,7 +289,7 @@
       };
 
       // Selection is a click on a row that assigns the id to a variable and opens that
-      // stream: no navigation, no query string (§3).
+      // stream: no navigation, no query string.
       var state = {
         harnessId: null,
         source: null,
@@ -331,7 +331,7 @@
       }
 
       // The model label. `model` is nullable because `ctx.model` is
-      // `Model | undefined` (§3), so a row with no model is a row, not an error.
+      // `Model | undefined`, so a row with no model is a row, not an error.
       function modelLabel(harness) {
         if (harness === null || harness.model === null || harness.model === undefined) return "";
         return harness.model.provider + "/" + harness.model.id;
@@ -342,7 +342,7 @@
         return parts[parts.length - 1] === "" ? cwd : parts[parts.length - 1];
       }
 
-      // --- The rail (§3: one row per harness, with live state and the model) ---
+      // --- The rail ---
 
       function chip(text, className) {
         return span("chip " + className, text);
@@ -352,7 +352,7 @@
         var chips = el("span", "chips");
         chips.appendChild(harness.idle ? chip("idle", "idle") : chip("run", "run"));
         if (harness.pending) chips.appendChild(chip("queued", "queued"));
-        // §7: `blocked` is visible here and answerable only at the desk. There is
+        //`blocked` is visible here and answerable only at the desk. There is
         // deliberately no control for it anywhere on this page.
         if (harness.blocked) chips.appendChild(chip("blocked", "blocked"));
         return chips;
@@ -412,7 +412,7 @@
         if (harness.thinking !== null && harness.thinking !== undefined) {
           elements.headerLine1.appendChild(span("subtle", " · " + harness.thinking));
         }
-        // §6: `idle` flips at `agent_start`/`agent_settled`, so "Working…" is the
+        //`idle` flips at `agent_start`/`agent_settled`, so "Working…" is the
         // harness not being idle. `pending` is pi's own queue.
         if (!harness.idle) elements.headerLine2.appendChild(span("accent", "● Working…"));
         if (harness.pending) elements.headerLine2.appendChild(span("subtle", " · queued"));
@@ -420,9 +420,9 @@
         elements.headerLine2.appendChild(span("clients", " · " + clientPhrase(state.clients)));
       }
 
-      // §6: the client segment is omitted at zero clients; the footer never says
+      //the client segment is omitted at zero clients; the footer never says
       // `0 clients connected`. The count is the hub's `clients` from `/api/health`:
-      // §6's per-harness count is pushed hub→bridge and never reaches HTTP.
+      // per-harness count is pushed hub→bridge and never reaches HTTP.
       function clientPhrase(count) {
         if (count <= 0) return "";
         return String(count) + (count === 1 ? " client connected" : " clients connected");
@@ -439,11 +439,11 @@
         elements.footer.textContent = join(parts, " | ");
       }
 
-      // --- The chat: history turns first, then the live turns (§3's client sequence) ---
+      // --- The chat: history turns first, then the live turns ---
 
       // The user lines of a row: a live turn carries the injected blocks the `user`
       // frames delivered, a history row carries the single `userText` history already
-      // builds (§3). A row with nothing to say has no user line at all — there is no
+      // builds . A row with nothing to say has no user line at all — there is no
       // empty-user-box case on this page.
       function userLines(turn) {
         if (Array.isArray(turn.userBlocks) && turn.userBlocks.length > 0) return turn.userBlocks;
@@ -469,7 +469,7 @@
           row.appendChild(span("chip " + tool.state, " " + tool.state));
           node.appendChild(row);
         }
-        // Null prints nothing (§3).
+        // Null prints nothing.
         if (turn.stopped !== null && turn.stopped !== undefined) {
           node.appendChild(el("div", "stop", "· stopped: " + turn.stopped));
         }
@@ -497,7 +497,7 @@
         follow();
       }
 
-      // --- The reducer (§3 frames) ---
+      // --- The reducer ---
 
       function newTurn() {
         return {
@@ -513,12 +513,12 @@
       }
 
       // `delta.text` is the cumulative assistant text of the in-flight message, not a
-      // chunk (§3's `message_update` row), so a delta REPLACES the open turn's text and
+      // chunk, so a delta REPLACES the open turn's text and
       // never appends. Appending would print the turn's text n times over.
       //
       // A stream opened mid-turn carries a `delta` or `tool` before any `turn_start`
-      // (§3: the stream carries no history), so the open turn is created here too —
-      // §3's accepted window, not a protocol gap.
+      //, so the open turn is created here too —
+      // accepted window, not a protocol gap.
       function openIndexOf(live) {
         for (var index = live.length - 1; index >= 0; index -= 1) {
           if (live[index].open === true) return index;
@@ -548,7 +548,7 @@
         var next = Object.assign({}, current, { lastFrameAt: Date.now() });
         if (frame.type === "state") {
           // `{ type, at, payload }`: the payload is the whole harness object, re-
-          // announced every keepalive tick from live `ctx` reads (§3, §5).
+          // announced every keepalive tick from live `ctx` reads.
           next.harness = frame.payload;
           return next;
         }
@@ -564,7 +564,7 @@
           return next;
         }
         if (frame.type === "user") {
-          // §3 (C11): pi's own delivery point, not a page invention. A `user` frame
+          // (C11): pi's own delivery point, not a page invention. A `user` frame
           // inside an open turn is a mid-run steer injection appended to that turn; one
           // that arrives while nothing is open opens the turn its reply will fill.
           var userIndex = openTurnOf(next);
@@ -600,7 +600,7 @@
         if (frame.type === "turn_end") {
           var closing = openTurnOf(next);
           // `turn_end` carries the turn's id. `stopped` reaches the stream from
-          // `AssistantMessage.stopReason` (§3); the frame declared in wire.ts carries
+          // `AssistantMessage.stopReason`; the frame declared in wire.ts carries
           // `id` only, so a missing value is read as null and prints nothing.
           // wire.ts declares `turn_end` as `{ type, at, id, stopped }` (C11 ruling 3):
           // the stamp is the collapsed `stopReason`, and null prints nothing.
@@ -613,7 +613,7 @@
           next.openTurn = null;
           return next;
         }
-        // §5: the bridge never emits a keepalive; the hub's ticker is the only source.
+        //the bridge never emits a keepalive; the hub's ticker is the only source.
         // It is the heartbeat the watchdog reads, and it renders nothing.
         return next;
       }
@@ -624,11 +624,11 @@
         renderHeader(state.harness);
         renderFooter(state.harness);
         renderRail(state.harnesses);
-        // §4 + §7: the hint follows `blocked`; Send is never disabled.
+        // + : the hint follows `blocked`; Send is never disabled.
         elements.hint.hidden = !(state.harness !== null && state.harness.blocked === true);
       }
 
-      // --- The stream (§3: no replay, no cursors, refresh-only recovery) ---
+      // --- The stream ---
 
       function closeStream() {
         if (state.source !== null) {
@@ -651,14 +651,14 @@
           }
           applyAndRender(frame);
         };
-        // §3: nothing reconnects on its own here. A dropped frame is invisible until
+        //nothing reconnects on its own here. A dropped frame is invisible until
         // refresh, so the message names refresh as the recovery.
         state.source.onerror = function () {
-          say("stream closed for " + id + ": refresh the page to resync (§3)");
+          say("stream closed for " + id + ": refresh the page to resync ");
         };
       }
 
-      // --- Selection: history once, then the stream (§3) ---
+      // --- Selection: history once, then the stream ---
 
       function selectHarness(id) {
         state.harnessId = id;
@@ -692,7 +692,7 @@
         return null;
       }
 
-      // §7: the hub accepts only `Content-Type: application/json` POSTs, and the
+      //the hub accepts only `Content-Type: application/json` POSTs, and the
       // browser supplies `Origin` itself on a same-origin fetch. The hub's guards
       // (Origin, Content-Type, the 64 KiB ceiling) all sit hub-side: this function
       // sends the same bodies the accepted page sent.
@@ -722,7 +722,7 @@
         post("/api/harness/" + id + "/abort", {});
       }
 
-      // §4: `auto` is always delivered as `steer`, and a chat sent while `blocked` is
+      //`auto` is always delivered as `steer`, and a chat sent while `blocked` is
       // queued, never rejected — so Send stays enabled during a run and during a dialog.
       function send() {
         if (state.harnessId === null) {
@@ -745,7 +745,7 @@
         state.atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
       });
 
-      // --- Discovery: the rail, kept live by a poll (§3's `GET /api/harnesses`) ---
+      // --- Discovery: the rail, kept live by a poll ---
 
       function renderSelected(harnesses) {
         if (state.harnessId === null) return;
@@ -772,7 +772,7 @@
           });
       }
 
-      // The client count the header and footer print lives in `/api/health` (§6's
+      // The client count the header and footer print lives in `/api/health` (
       // per-harness push never reaches HTTP), so the same poll refreshes it.
       function listHealth() {
         return fetch("/api/health")
@@ -802,7 +802,7 @@
         if (document.visibilityState !== "visible" || state.harnessId === null) return;
         var silence = Date.now() - state.lastFrameAt;
         if (silence > WATCHDOG_MULTIPLIER * KEEPALIVE_MS) {
-          say("no frame for " + String(silence) + "ms: reopening the stream (§3)");
+          say("no frame for " + String(silence) + "ms: reopening the stream ");
           openStream(state.harnessId);
         }
       });

@@ -1,5 +1,5 @@
 /**
- * Injectable seams for the api-hub (api-hub only — pi-to-go.md §9 shared-code
+ * Injectable seams for the api-hub (api-hub only —
  * rule).
  *
  * The hub binds a TCP port, binds and chmods a unix socket, creates the `0700`
@@ -7,13 +7,13 @@
  * The repo forbids disk I/O, sockets and temp directories in specs, so every
  * one of those boundaries arrives here as a function: a spec injects a fake and
  * a real bind, chmod, unlink, read, log line and process exit never happen in a
- * test (§5, §11, repo AGENTS.md).
+ * test.
  *
  * `defaultHubDeps()` binds the node built-ins and reads nothing: construction
  * touches no filesystem, no network and no process — every member is a closure
  * over a built-in, called only when used.
  *
- * Imports are `wire.ts` and `config.ts` only (§9): no bridge module, no pi
+ * Imports are `wire.ts` and `config.ts` only : no bridge module, no pi
  * module. This file needs no wire type — sockets are handed opaque strings, and
  * `registry.ts` serializes the messages.
  */
@@ -36,11 +36,11 @@ import {
 import { homedir, hostname, networkInterfaces } from "node:os";
 import type { NetworkInterfaces } from "../config.ts";
 
-/** Mode of the runtime state directory the hub creates (§15). */
+/** Mode of the runtime state directory the hub creates. */
 export const HUB_DIR_MODE = 0o700;
-/** Mode of the socket and of the log inside that directory (§15). */
+/** Mode of the socket and of the log inside that directory. */
 export const HUB_FILE_MODE = 0o600;
-/** Budget for one connect-probe of the socket path (§5). */
+/** Budget for one connect-probe of the socket path. */
 export const HUB_PROBE_TIMEOUT_MS = 1000;
 
 /** Monotonic-enough clock for uptime, frame `at` values and timers. */
@@ -54,25 +54,25 @@ export interface TimerHandle {
 /** Timer seam: the keepalive ticker, request timeouts and the grace window. */
 export type SetTimer = (ms: number, callback: () => void) => TimerHandle;
 
-/** Process exit seam: bind refusal and grace expiry both end the hub (§5). */
+/** Process exit seam: bind refusal and grace expiry both end the hub. */
 export type ExitProcess = (code: number) => void;
 
-/** Append one line to the hub log; the log file is created `0600` (§15). */
+/** Append one line to the hub log; the log file is created `0600`. */
 export type AppendLog = (path: string, line: string) => Promise<void>;
 
 /** Create a directory with an explicit mode (`0700` for the state dir). */
 export type MakeDir = (path: string, mode: number) => Promise<void>;
 
-/** Set an explicit mode; Node's default socket mode is laxer than `0600` (§5). */
+/** Set an explicit mode; Node's default socket mode is laxer than `0600`. */
 export type Chmod = (path: string, mode: number) => Promise<void>;
 
-/** Remove a path (the stale socket file left by a killed hub — §5). */
+/** Remove a path (the stale socket file left by a killed hub —). */
 export type Unlink = (path: string) => Promise<void>;
 
 /** Outcome of one connect-probe: a hub answers, or the connect is refused. */
 export type ProbeOutcome = { ok: true } | { ok: false; error: string };
 
-/** Connect-probe of the socket path, the step that decides on an unlink (§5). */
+/** Connect-probe of the socket path, the step that decides on an unlink. */
 export type ProbeSocket = (socketPath: string) => Promise<ProbeOutcome>;
 
 /** Whole-file read of one UTF-8/binary file (the static handler's files). */
@@ -87,16 +87,16 @@ export interface FileStat {
 /** Stat seam: the static handler needs "exists and is a file", never a listing. */
 export type StatFile = (path: string) => Promise<FileStat | null>;
 
-/** Environment reader; the `PI_TO_GO_*` overrides come through it (§10). */
+/** Environment reader; the `PI_TO_GO_*` overrides come through it. */
 export type ReadEnv = () => Record<string, string | undefined>;
 
-/** `os.hostname()` reader — the advertised-name rule needs it (§2). */
+/** `os.hostname` reader — the advertised-name rule needs it. */
 export type ReadHostname = () => string;
 
 /** Home-directory reader — the default socket and log paths hang off it. */
 export type ReadHomeDir = () => string;
 
-/** `os.networkInterfaces()` reader; its key order is unsorted (§2). */
+/** `os.networkInterfaces` reader; its key order is unsorted. */
 export type ReadInterfaces = () => NetworkInterfaces;
 
 /**
@@ -112,7 +112,7 @@ export interface HubSocket {
   destroy(): void;
 }
 
-/** New bridge connection; accepting one cancels any grace window (§5). */
+/** New bridge connection; accepting one cancels any grace window. */
 export type OnBridgeConnection = (socket: HubSocket) => void;
 
 /**
@@ -126,7 +126,7 @@ export interface HubRequest {
   onData(listener: (chunk: string) => void): void;
   onEnd(listener: () => void): void;
   onError(listener: (error: Error) => void): void;
-  /** Stop reading and drop the request: what the POST body ceiling does (§7). */
+  /** Stop reading and drop the request: what the POST body ceiling does. */
   destroy(): void;
 }
 
@@ -134,7 +134,7 @@ export interface HubRequest {
  * One response as the router writes it. `write` reports backpressure the way
  * `http.ServerResponse.write` does, which is what the bounded SSE queue reads; the
  * matching `onDrain` is the cue that the buffer emptied and writing may resume
- * (§5); `flushHeaders` is the explicit header flush before the first SSE frame (§3).
+ * `flushHeaders` is the explicit header flush before the first SSE frame.
  */
 export interface HubResponse {
   writeHead(status: number, headers: Record<string, string>): void;
@@ -142,7 +142,7 @@ export interface HubResponse {
   write(chunk: string | Uint8Array): boolean;
   end(chunk?: string | Uint8Array): void;
   onEnd(listener: () => void): void;
-  /** Bind the response's `drain` event: the cue that a stalled write resumes (§5). */
+  /** Bind the response's `drain` event: the cue that a stalled write resumes. */
   onDrain(listener: () => void): void;
 }
 
@@ -260,7 +260,7 @@ function wrapResponse(res: ServerResponse): HubResponse {
 
 /**
  * A connect-probe settles exactly once and then tears itself down, so a wedged
- * hub answers as a refusal and never as a hang (§5).
+ * hub answers as a refusal and never as a hang.
  */
 function probeSocket(socketPath: string): Promise<ProbeOutcome> {
   return new Promise((resolve) => {

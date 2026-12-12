@@ -1,29 +1,29 @@
 /**
- * The pi-to-go bridge wiring — milestone M3 (pi-to-go.md §2, §3, §4, §6, §11).
+ * The pi-to-go bridge wiring —.
  *
- * The plan's shape (§9): a one-line body calling the exported `start(deps, pi)`, so
+ * The plan's shape : a one-line body calling the exported `start(deps, pi)`, so
  * no logic lives in the entry file and every behaviour is reachable from a spec.
  * `start` owns the wiring only: protocol translation lives in `events.ts`, the
  * channel in `bridge.ts`, the launcher in `spawn.ts`, the harness in `state.ts` and
  * history in `view.ts`, and every boundary arrives through a `deps.ts` seam, so
  * `index.spec.ts` drives all of it with an injected deps record, a fake ctx and a
- * fake pi handle, touching no socket, process, clock, environment or file (§11,
+ * fake pi handle, touching no socket, process, clock, environment or file (
  * repo AGENTS.md: no real disk I/O, no temp directories, nothing left on disk).
  *
- * What is wired, exactly as §6 lists it:
+ * What is wired, exactly as lists it:
  *
  * - the mode gate: `config.ts`'s `bridgeActive` over `ctx.mode`. The factory receives
  *   only `pi`, so `/pi-to-go` registers unconditionally and re-checks `ctx.mode` in
  *   its handler, and the bridge starts at the first `session_start` the gate admits.
  *   `pi --mode json -p --no-session` children — a subagent's shape — are excluded,
- *   so a child pi never probes, spawns, connects or registers (§6).
+ * so a child pi never probes, spawns, connects or registers.
  * - the per-launch order C3 inherits: launcher `start()` (probe, connect or spawn),
  *   `arm()` only when it spawned, `onRegistered()` once the bridge's `register` has
  *   been written, the bridge's own `retryMs` reconnect tick once the hub is gone,
  *   `checkAdvertisedName()` once per pi start, and `close()` on `session_shutdown`.
  *   Nothing in this file kills the api-hub: `deps.ts` has no `kill` seam, and the
- *   hub outlives every pi process it was spawned by (§2, §6).
- * - the wiring's one respawn tick (§2 step 7, C5 ruling 1): while the bridge is
+ * hub outlives every pi process it was spawned by.
+ * - the wiring's one respawn tick : while the bridge is
  *   active and not registered, every `retryMs` the wiring calls the launcher's
  *   `retryTick()`, which re-probes and spawns when nothing is listening. The tick
  *   stops being armed once the bridge is registered; the bridge keeps re-dialing
@@ -35,8 +35,8 @@
  *   ready toast reach the desk. Without a UI, nothing is notified.
  * - registration on connect carrying the initial harness, so a published hub row is
  *   never empty, and a re-register through the reconnect path after an api-hub
- *   restart (§3, §6).
- * - the §3 mapping table, row by row, through `events.ts` into the bridge channel.
+ * restart.
+ * - the mapping table, row by row, through `events.ts` into the bridge channel.
  * - the live harness from `state.ts` over live `ctx` reads: `model_select` and
  *   `thinking_level_select` rebuild the model and thinking fields and re-announce,
  *   `ui_prompt_start` and `ui_prompt_end` set and clear `blocked`, `agent_settled`
@@ -44,18 +44,18 @@
  *   `state` from live reads so `pending` and `blocked` never wait for a pi event.
  * - inbound `chat`, `abort` and `history`, each answered by `bridge.ts` with a
  *   `reply` echoing the forwarded `reqId` (C2.2's correlation contract): chat
- *   through the factory-captured `pi` handle's `sendUserMessage` with §4's
+ * through the factory-captured `pi` handle's `sendUserMessage` with
  *   `deliverAs` mapping, abort through `ctx.abort`, history through `view.buildTurns`
  *   over `ctx.sessionManager.getBranch()`. `state` is answered from `state.ts` and
- *   carries `{ harness, drops }` (§3).
+ * carries `{ harness, drops }`.
  * - the hub's `welcome` addresses beating every local config guess in everything
- *   rendered: a `bindHost`/`advertiseHost` override makes a local guess wrong (§3).
- * - the footer status per §6 through `ctx.ui.setStatus`, and the `/pi-to-go` command
- *   output per §6's sample.
+ * rendered: a `bindHost`/`advertiseHost` override makes a local guess wrong.
+ * - the footer status per through `ctx.ui.setStatus`, and the `/pi-to-go` command
+ * output per sample.
  *
- * pi arrives as types only, through `pi.ts` (§8 rules 1 and 2), and the theme colour
+ * pi arrives as types only, through `pi.ts`, and the theme colour
  * token is derived from pi's own context type rather than mirrored. No `enum`
- * (§8 rule 7); explicit `.ts` on every relative import (§8 rule 8).
+ * explicit `.ts` on every relative import.
  */
 
 import {
@@ -87,9 +87,9 @@ import { buildHarness } from "./state.ts";
 import type { ExtensionAPI, ExtensionContext } from "./pi.ts";
 import type { Frame, Harness } from "./wire.ts";
 
-// --- Harness identity (§2) ---
+// --- Harness identity ---
 
-/** Six hex characters, opaque to the client (§2). */
+/** Six hex characters, opaque to the client. */
 export const HARNESS_ID_LENGTH = 6;
 
 /** The radix of every harness id character. */
@@ -100,13 +100,13 @@ export const HARNESS_ID_RADIX = 16;
  *
  * A `/reload` re-runs the factory with fresh module state, so module state cannot be
  * where an id that must outlive it lives. This is the one piece of state the
- * extension keeps across a reload (§6).
+ * extension keeps across a reload.
  */
 export const HARNESS_ID_KEY = "piToGoHarnessId";
 
 /**
  * The harness id: six hex characters, generated once and held on `globalThis`, so a
- * `/reload` does not reshuffle it and an api-hub restart never changes it (§2, §6).
+ * `/reload` does not reshuffle it and an api-hub restart never changes it.
  *
  * `Math.random` is the only source it touches: no I/O, no process, no clock, no
  * environment, so it needs no seam, and a spec asserts its shape and its stability
@@ -128,9 +128,9 @@ export function harnessId(): string {
   return generated;
 }
 
-// --- Footer status (§6) ---
+// --- Footer status ---
 
-/** pi's own theme colour token, derived from pi's context type (§8 rule 2). */
+/** pi's own theme colour token, derived from pi's context type. */
 export type FooterColor = Parameters<ExtensionContext["ui"]["theme"]["fg"]>[0];
 
 /**
@@ -141,33 +141,33 @@ export interface FooterTheme {
   fg(color: FooterColor, text: string): string;
 }
 
-/** The §6 footer states, as plain data so the builder is testable without a TUI. */
+/** The footer states, as plain data so the builder is testable without a TUI. */
 export interface FooterState {
-  /** `json`/`print` mode: the slot is never written, so nothing is built (§6). */
+  /** `json`/`print` mode: the slot is never written, so nothing is built. */
   readonly inactive: boolean;
   /** `api-hub failed`: the `id` and `url` segments are dropped, the text is `error`. */
   readonly hubFailed: boolean;
   /** The six hex characters, shown because several harnesses can be open at once. */
   readonly id: string;
-  /** `advertiseName:port` as the hub reported it — never a local config guess (§3). */
+  /** `advertiseName:port` as the hub reported it — never a local config guess. */
   readonly url: string;
-  /** Per-harness client count pushed by the hub; omitted entirely at zero (§6). */
+  /** Per-harness client count pushed by the hub; omitted entirely at zero. */
   readonly clients: number;
 }
 
-/** §6's footer label, in `accent`. */
+/** footer label, in `accent`. */
 export const FOOTER_LABEL = "pi-to-go";
 
-/** §6's failure segment. The reason it stands for lives in `/pi-to-go` (§6). */
+/** failure segment. The reason it stands for lives in `/pi-to-go`. */
 export const FOOTER_FAILURE = "api-hub failed";
 
-/** §6: segments are joined with ` | `, separator included, so the pipe is themed. */
+/** segments are joined with ` | `, separator included, so the pipe is themed. */
 export const FOOTER_SEPARATOR = "|";
 
 /** The parts carry their own spacing, which is why they join with nothing. */
 export const FOOTER_JOIN = "";
 
-/** One `label: value` pair: label `dim`, value `accent` (§6). */
+/** One `label: value` pair: label `dim`, value `accent`. */
 const labelled = (theme: FooterTheme, label: string, value: string): string => {
   return `${theme.fg("dim", `${label}:`)} ${theme.fg("accent", value)}`;
 };
@@ -177,13 +177,13 @@ const separated = (theme: FooterTheme, body: string): string => {
   return ` ${theme.fg("dim", FOOTER_SEPARATOR)} ${body}`;
 };
 
-/** `1 client connected` / `3 clients connected` (§6). */
+/** `1 client connected` / `3 clients connected`. */
 export function clientsText(count: number): string {
   return `${String(count)} ${count === 1 ? "client" : "clients"} connected`;
 }
 
 /**
- * The §6 footer states, as a pure function of plain state and the theme.
+ * The footer states, as a pure function of plain state and the theme.
  *
  * ```text
  * ready, nobody watching   pi-to-go | id: a3f91c | url: mac.local:4599
@@ -213,7 +213,7 @@ export function buildFooterParts(state: FooterState, theme: FooterTheme): string
   return parts;
 }
 
-// --- The spawn argv (§10) ---
+// --- The spawn argv ---
 
 /**
  * The argv the launcher spawns the detached api-hub with: `buildHubArgv`'s argv
@@ -253,11 +253,11 @@ export interface PiToGoHandle {
   close(): void;
 }
 
-/** The `advertiseName:port` the footer and the command render (§3, §6). */
+/** The `advertiseName:port` the footer and the command render. */
 interface RenderedAddresses {
-  /** `host:port` of the address the hub bound — the fallback address (§6). */
+  /** `host:port` of the address the hub bound — the fallback address. */
   readonly bind: string;
-  /** The advertised `.local` name — the primary address everywhere (§6). */
+  /** The advertised `.local` name — the primary address everywhere. */
   readonly advertised: string;
 }
 
@@ -265,7 +265,7 @@ interface RenderedAddresses {
  * Wire one bridge into one pi process.
  *
  * Construction touches nothing: the first socket, spawn, timer, toast and status
- * write all happen inside pi's own event callbacks, through the seams (§11).
+ * write all happen inside pi's own event callbacks, through the seams.
  */
 export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   const config: PiToGoConfig = resolveConfig({
@@ -304,7 +304,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   /** The launcher's deps: every seam as injected, with the toast bound to the desk. */
   const launcherDeps: PiToGoDeps = { ...deps, notify: deskNotify };
 
-  /** Live harness reads: every field read at the moment of the call, nothing cached (§3). */
+  /** Live harness reads: every field read at the moment of the call, nothing cached. */
   const readHarness = (): Harness => {
     const ctx = ctxRef;
     if (ctx === null) {
@@ -331,12 +331,12 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     });
   };
 
-  /** The addresses to render: the hub's `welcome` beats every local guess (§3, §6). */
+  /** The addresses to render: the hub's `welcome` beats every local guess. */
   const addresses = (): RenderedAddresses => {
     const welcome = bridge?.addresses;
     const port = String(config.port);
     if (welcome !== null && welcome !== undefined) {
-      // `welcome` carries the bare host the hub bound; §6 renders both as `host:port`.
+      // `welcome` carries the bare host the hub bound; renders both as `host:port`.
       return {
         bind: `${welcome.bindAddress}:${port}`,
         advertised: `${welcome.advertisedName}:${port}`,
@@ -360,7 +360,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     };
   };
 
-  /** Write the footer slot through `ctx.ui.setStatus`, guarded by `ctx.hasUI` (§6). */
+  /** Write the footer slot through `ctx.ui.setStatus`, guarded by `ctx.hasUI`. */
   const renderFooter = (): void => {
     const ctx = ctxRef;
     if (ctx === null || !ctx.hasUI) return;
@@ -373,9 +373,9 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
    *
    * `register` is written by the bridge on connect, so the first frame that finds a
    * registered bridge is the wiring's `onRegistered()` point: it releases the child
-   * handle, resets the backoff and fires the ready toast, all idempotently (§2).
+   * handle, resets the backoff and fires the ready toast, all idempotently.
    * A `state` frame refreshes the footer, which is where the hub's `clients` push
-   * becomes visible (§6).
+   * becomes visible.
    */
   const emitFrame = (frame: Frame): void => {
     if (closed) return;
@@ -399,7 +399,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     readHarness,
   });
 
-  /** Re-arm one `keepaliveMs` tick from inside the previous one: one timer, re-armed (§6). */
+  /** Re-arm one `keepaliveMs` tick from inside the previous one: one timer, re-armed. */
   const scheduleKeepalive = (): void => {
     if (closed || keepalive !== null) return;
     keepalive = deps.setTimer(config.keepaliveMs, () => {
@@ -411,7 +411,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
   };
 
   /**
-   * The wiring's one respawn tick (§2 step 7, C5 ruling 1).
+   * The wiring's one respawn tick.
    *
    * While the bridge is active and not registered, every `retryMs` the wiring calls
    * `launcher.retryTick()`: re-probe, connect if a hub answers, spawn when nothing
@@ -430,7 +430,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
       if (bridge?.registered ?? false) return;
       void hub.retryTick().then(() => {
         if (closed) return;
-        // Still unregistered after the probe and the spawn: keep ticking (§2 step 7).
+        // Still unregistered after the probe and the spawn: keep ticking.
         if (bridge?.registered ?? false) return;
         scheduleRespawnTick();
       });
@@ -454,7 +454,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     };
   };
 
-  /** The first `session_start` the gate admits: launch, arm, check the name, tick (§2, §6). */
+  /** The first `session_start` the gate admits: launch, arm, check the name, tick. */
   const launch = async (): Promise<void> => {
     bridge = createBridge(deps, {
       config,
@@ -482,7 +482,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
       await hub.start();
     } catch (error) {
       // An interpreter this Node major cannot run is a startup failure, reported once
-      // in the §2 form at the desk. No bridge, no spawn, and nothing is killed (§2, §10).
+      // in the form at the desk. No bridge, no spawn, and nothing is killed.
       deskNotify(`pi-to-go: api-hub failed — ${String(error)}`, "error");
       return;
     }
@@ -495,7 +495,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     scheduleRespawnTick();
   };
 
-  /** §6's `/pi-to-go` report: id, both addresses, bridge status, clients, drops. */
+  /** `/pi-to-go` report: id, both addresses, bridge status, clients, drops. */
   const commandLines = (): string[] => {
     const current = bridge;
     const hub = launcher;
@@ -512,7 +512,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     return lines;
   };
 
-  /** Detach everything this wiring armed. The api-hub is never killed (§2, §6). */
+  /** Detach everything this wiring armed. The api-hub is never killed. */
   const detach = (): void => {
     if (closed) return;
     closed = true;
@@ -534,14 +534,14 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     detachHandlers.push(off);
   };
 
-  /** Every handler records the ctx it was handed, then obeys the mode gate (§6). */
+  /** Every handler records the ctx it was handed, then obeys the mode gate. */
   const gate = (ctx: ExtensionContext): boolean => {
     ctxRef = ctx;
     return bridgeActive(ctx.mode);
   };
 
   // The command registers unconditionally: `ctx.mode` does not exist at load time,
-  // so its handler is where the gate is checked (§6).
+  // so its handler is where the gate is checked.
   pi.registerCommand("pi-to-go", {
     description: "Report the pi-to-go harness id, api-hub addresses, bridge status and drops",
     handler: async (_args: string, ctx: ExtensionContext): Promise<void> => {
@@ -561,7 +561,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
         launched = true;
         await launch();
       }
-      // Re-announce with a `state` frame on every session start, first one included (§3).
+      // Re-announce with a `state` frame on every session start, first one included.
       translator.sessionStart();
     }),
   );
@@ -650,7 +650,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     }),
   );
 
-  // The rows the mapping table says change nothing (§3).
+  // The rows the mapping table says change nothing.
   attach(
     pi.on("agent_end", (_event, ctx) => {
       if (!gate(ctx)) return;
@@ -662,7 +662,7 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     pi.on("message_start", (event, ctx) => {
       if (!gate(ctx)) return;
       // The `user` frame row: role `user` is pi's delivery point, every other role the
-      // event fires for changes nothing (§3 mapping table, C11).
+      // event fires for changes nothing.
       translator.messageStart(event);
     }),
   );
@@ -681,15 +681,15 @@ export function start(deps: PiToGoDeps, pi: ExtensionAPI): PiToGoHandle {
     }),
   );
 
-  // `agent_before_settle` is not handled: the turn-closing fallback is `agent_settled` (§3).
+  // `agent_before_settle` is not handled: the turn-closing fallback is `agent_settled`.
   // `session_before_switch` and `session_before_fork` are not handled: no session
-  // switching happens here (§6).
+  // switching happens here.
 
   attach(
     pi.on("session_shutdown", (_event, ctx) => {
       ctxRef = ctx;
       // Clear the slot so a stale footer never survives, close this bridge's
-      // connection, and never kill the api-hub (§6).
+      // connection, and never kill the api-hub.
       if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
       detach();
     }),

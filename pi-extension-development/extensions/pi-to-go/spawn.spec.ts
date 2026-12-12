@@ -4,12 +4,12 @@
  * window of `logPath`, one toast per distinct reason with recovery resetting it,
  * the backoff progression from `backoffStartMs` doubling to `backoffMaxMs` and
  * its reset on a connect, the re-probe before any report, the advertised-name
- * check, and a shutdown that kills nothing (pi-to-go.md §2, §6, §11).
+ * check, and a shutdown that kills nothing.
  *
  * Every boundary — spawn, probe, connect, log read, name lookup, clock, timer and
  * toast — arrives through the `deps.ts` seams, and `hooks` arrive as injected
  * functions, so the whole state machine is driven with no process, no socket, no
- * disk and no wall-clock wait (§11). Timers are records a spec fires by hand;
+ * disk and no wall-clock wait . Timers are records a spec fires by hand;
  * `setImmediate` only drains the microtasks a fired callback queued, so no spec
  * waits on time.
  *
@@ -47,7 +47,7 @@ const HOST = baseConfig.advertiseHost;
 const COMMAND = "/usr/local/bin/node";
 const ARGV = ["--experimental-strip-types", "/repo/dotfiles/extensions/pi-to-go/api-hub/index.ts"];
 
-/** The §2 ready toast, spelled out so a change in the launcher's text is a red spec. */
+/** The ready toast, spelled out so a change in the launcher's text is a red spec. */
 const READY = "pi-to-go ready at http://mac.local:4599";
 
 /** `deps.ts`'s seam set: the whole surface the bridge may reach through. */
@@ -132,7 +132,7 @@ interface Fixture {
   fireChildError(message: string): void;
 }
 
-/** The launcher's options, taken from the resolved §10 defaults. */
+/** The launcher's options, taken from the resolved defaults. */
 const launcherOptions = (overrides: Partial<LauncherOptions> = {}): LauncherOptions => ({
   command: COMMAND,
   args: ARGV,
@@ -276,7 +276,7 @@ const failures = (f: Fixture): string[] =>
 
 const messages = (f: Fixture): string[] => f.h.notifies.map((note) => note.message);
 
-test("construction touches no seam: no probe, no spawn, no connect, no notify, no timer (§2, §11)", () => {
+test("construction touches no seam: no probe, no spawn, no connect, no notify, no timer ", () => {
   const f = setup();
   assert.deepEqual(f.h.events, []);
   assert.deepEqual(f.h.spawns, []);
@@ -284,7 +284,7 @@ test("construction touches no seam: no probe, no spawn, no connect, no notify, n
   assert.deepEqual(f.h.timers, []);
 });
 
-test("the spec's seams are `deps.ts`'s seam set exactly, with no unlink and no kill (§9, §11)", () => {
+test("the spec's seams are `deps.ts`'s seam set exactly, with no unlink and no kill ", () => {
   const f = setup();
   assert.deepEqual(Object.keys(f.deps).toSorted(), SEAMS);
   assert.deepEqual(Object.keys(defaultDeps()).toSorted(), SEAMS);
@@ -292,7 +292,7 @@ test("the spec's seams are `deps.ts`'s seam set exactly, with no unlink and no k
   assert.equal(Object.hasOwn(defaultDeps(), "kill"), false, "no kill seam exists");
 });
 
-test("a live hub is probed first and reused: connect with no spawn, ready toast once (§2 step 1)", async () => {
+test("a live hub is probed first and reused: connect with no spawn, ready toast once ", async () => {
   const f = setup();
   f.world.probeOk = true;
   await f.launcher.start();
@@ -309,7 +309,7 @@ test("a live hub is probed first and reused: connect with no spawn, ready toast 
   assert.equal(f.launcher.attempts, 0);
 });
 
-test("a dead hub is spawned once, detached with stdio ignore, and shows no toast (§2 step 2)", async () => {
+test("a dead hub is spawned once, detached with stdio ignore, and shows no toast ", async () => {
   const f = setup();
   await f.launcher.start();
   assert.deepEqual(f.h.events, ["probe", `read:${LOG}`, `spawn:${COMMAND}`]);
@@ -324,7 +324,7 @@ test("a dead hub is spawned once, detached with stdio ignore, and shows no toast
   );
 });
 
-test("the backoff ticks re-check and never re-spawn: spawn-once holds through the report path (§2 steps 2-5)", async () => {
+test("the backoff ticks re-check and never re-spawn: spawn-once holds through the report path ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -336,7 +336,7 @@ test("the backoff ticks re-check and never re-spawn: spawn-once holds through th
   assert.deepEqual(failures(f), ["pi-to-go: api-hub failed — boom"]);
 });
 
-test("a tick with nothing listening respawns; a tick with a live hub only re-connects (§2 step 1)", async () => {
+test("a tick with nothing listening respawns; a tick with a live hub only re-connects ", async () => {
   const f = setup();
   await f.launcher.retryTick();
   assert.equal(f.h.spawns.length, 1, "the tick spawned the dead hub");
@@ -352,7 +352,7 @@ test("a tick with nothing listening respawns; a tick with a live hub only re-con
   assert.equal(f.launcher.attempts, 1);
 });
 
-test("the child handle is held for spawnWaitMs and then released with unref alone (§2 step 2)", async () => {
+test("the child handle is held for spawnWaitMs and then released with unref alone ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -373,7 +373,7 @@ test("the child handle is held for spawnWaitMs and then released with unref alon
   assert.deepEqual(f.h.childOps, ["unref"], "released with unref, never killed");
 });
 
-test("register arriving releases the handle with unref and resets the backoff (§2 step 4)", async () => {
+test("register arriving releases the handle with unref and resets the backoff ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -384,7 +384,7 @@ test("register arriving releases the handle with unref and resets the backoff (�
   assert.deepEqual(messages(f), [READY]);
 });
 
-test("the reason is read from the post-spawn window of logPath, never a previous run's line (§2 step 4)", async () => {
+test("the reason is read from the post-spawn window of logPath, never a previous run's line ", async () => {
   const f = setup();
   f.world.logText = "api-hub failed — previous run\n";
   await f.launcher.start();
@@ -400,7 +400,7 @@ test("the reason is read from the post-spawn window of logPath, never a previous
   assert.deepEqual(f.h.reads, [LOG, LOG], "the baseline read, then the window read");
 });
 
-test("the last non-empty post-spawn line wins, and the hub's own prefix is never doubled (§2 step 4)", async () => {
+test("the last non-empty post-spawn line wins, and the hub's own prefix is never doubled ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -416,7 +416,7 @@ test("the last non-empty post-spawn line wins, and the hub's own prefix is never
   ]);
 });
 
-test("a log line with no hub prefix is reported verbatim as the reason (§2 step 4)", async () => {
+test("a log line with no hub prefix is reported verbatim as the reason ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -426,7 +426,7 @@ test("a log line with no hub prefix is reported verbatim as the reason (§2 step
   assert.deepEqual(failures(f), ["pi-to-go: api-hub failed — node: bootstrap failed"]);
 });
 
-test("a spawned hub that wrote nothing reports the fixed no-log reason (§2 step 4)", async () => {
+test("a spawned hub that wrote nothing reports the fixed no-log reason ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -435,7 +435,7 @@ test("a spawned hub that wrote nothing reports the fixed no-log reason (§2 step
   assert.deepEqual(failures(f), [`pi-to-go: api-hub failed — ${NO_LOG_REASON}`]);
 });
 
-test("an absent log file reports the fixed no-log reason, not a read error (§2 step 4)", async () => {
+test("an absent log file reports the fixed no-log reason, not a read error ", async () => {
   const f = setup();
   f.world.logText = null;
   await f.launcher.start();
@@ -445,7 +445,7 @@ test("an absent log file reports the fixed no-log reason, not a read error (§2 
   assert.deepEqual(f.h.reads, [LOG, LOG]);
 });
 
-test("a spawn that throws reports the spawn error, with String(error)'s Error: prefix (§2 step 4, r14 ruling)", async () => {
+test("a spawn that throws reports the spawn error, with String(error)'s Error: prefix ", async () => {
   const f = setup();
   f.world.spawnThrows = "spawn EACCES";
   await f.launcher.start();
@@ -455,7 +455,7 @@ test("a spawn that throws reports the spawn error, with String(error)'s Error: p
   assert.deepEqual(failures(f), ["pi-to-go: api-hub failed — Error: spawn EACCES"]);
 });
 
-test("the child's own error becomes the reason when the log window stays empty (§2 step 4)", async () => {
+test("the child's own error becomes the reason when the log window stays empty ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -465,7 +465,7 @@ test("the child's own error becomes the reason when the log window stays empty (
   assert.deepEqual(failures(f), ["pi-to-go: api-hub failed — child died on exec"]);
 });
 
-test("one toast per distinct reason: the same reason never repeats, a new reason toasts again (§2 step 4)", async () => {
+test("one toast per distinct reason: the same reason never repeats, a new reason toasts again ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -486,7 +486,7 @@ test("one toast per distinct reason: the same reason never repeats, a new reason
   ]);
 });
 
-test("recovery resets the failure state, so a returning reason toasts again (§2 step 4)", async () => {
+test("recovery resets the failure state, so a returning reason toasts again ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -506,7 +506,7 @@ test("recovery resets the failure state, so a returning reason toasts again (§2
   assert.equal(f.launcher.failureReason, "boom");
 });
 
-test("backoff starts at backoffStartMs, doubles to backoffMaxMs and caps there (§2 step 5)", async () => {
+test("backoff starts at backoffStartMs, doubles to backoffMaxMs and caps there ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -529,7 +529,7 @@ test("backoff starts at backoffStartMs, doubles to backoffMaxMs and caps there (
   );
 });
 
-test("a successful connect resets the backoff to backoffStartMs (§2 step 5)", async () => {
+test("a successful connect resets the backoff to backoffStartMs ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -542,7 +542,7 @@ test("a successful connect resets the backoff to backoffStartMs (§2 step 5)", a
   assert.equal(f.launcher.failureReason, null);
 });
 
-test("the tick re-probes before reporting: a bind-race winner is connected silently (§2 step 3)", async () => {
+test("the tick re-probes before reporting: a bind-race winner is connected silently ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -564,7 +564,7 @@ test("the tick re-probes before reporting: a bind-race winner is connected silen
   ]);
 });
 
-test("the advertised name is looked up once per pi start and loopback counts as success (§2)", async () => {
+test("the advertised name is looked up once per pi start and loopback counts as success ", async () => {
   const f = setup();
   f.world.lookupAddress = "127.0.0.1";
   await f.launcher.checkAdvertisedName();
@@ -577,21 +577,21 @@ test("the advertised name is looked up once per pi start and loopback counts as 
   );
 });
 
-test("an IPv6 loopback address counts as success too (§2)", async () => {
+test("an IPv6 loopback address counts as success too ", async () => {
   const f = setup();
   f.world.lookupAddress = "::1";
   await f.launcher.checkAdvertisedName();
   assert.deepEqual(f.h.notifies, []);
 });
 
-test("a real non-loopback address toasts nothing: only a hard non-resolution is reported (§2)", async () => {
+test("a real non-loopback address toasts nothing: only a hard non-resolution is reported ", async () => {
   const f = setup();
   f.world.lookupAddress = "192.168.4.49";
   await f.launcher.checkAdvertisedName();
   assert.deepEqual(f.h.notifies, []);
 });
 
-test("a hard non-resolution toasts a warning, once (§2)", async () => {
+test("a hard non-resolution toasts a warning, once ", async () => {
   const f = setup();
   f.world.lookupAddress = null;
   await f.launcher.checkAdvertisedName();
@@ -602,7 +602,7 @@ test("a hard non-resolution toasts a warning, once (§2)", async () => {
   ]);
 });
 
-test("close cancels the armed timers and kills nothing: the hub outlives pi (§2, §6)", async () => {
+test("close cancels the armed timers and kills nothing: the hub outlives pi ", async () => {
   const f = setup();
   await f.launcher.start();
   f.launcher.arm();
@@ -628,7 +628,7 @@ test("close cancels the armed timers and kills nothing: the hub outlives pi (§2
   assert.deepEqual(f.h.childOps, [], "close never unrefs and never kills");
 });
 
-test("start() is closed-guarded like every other entry: a start after close is inert (§2, C4)", async () => {
+test("start() is closed-guarded like every other entry: a start after close is inert ", async () => {
   const f = setup();
   f.world.probeOk = true;
   await f.launcher.start();
@@ -647,7 +647,7 @@ test("start() is closed-guarded like every other entry: a start after close is i
   assert.equal(f.launcher.spawned, false, "the spawn count never moves");
 });
 
-test("the exported text helpers build the §2 toast and strip the hub prefix exactly once", () => {
+test("the exported text helpers build the  toast and strip the hub prefix exactly once", () => {
   assert.equal(readyMessage("mac.local", 4599), "pi-to-go ready at http://mac.local:4599");
   assert.equal(failureMessage("boom"), "pi-to-go: api-hub failed — boom");
   assert.equal(stripHubFailurePrefix("api-hub failed — boom"), "boom");

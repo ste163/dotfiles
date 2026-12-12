@@ -33,11 +33,11 @@ interface CallLog {
   timers: string[];
   child: string[];
   socket: string[];
-  /** Every `onDrain` listener the socket seam was given (§5). */
+  /** Every `onDrain` listener the socket seam was given. */
   drains: (() => void)[];
 }
 
-/** The host facts a spec injects: fixed, fake, read by nothing real (§8, C4 ruling). */
+/** The host facts a spec injects: fixed, fake, read by nothing real. */
 const fakeHost: HostFacts = {
   homeDir: "/Users/sam",
   hostname: "Sams-MacBook-Pro.local",
@@ -70,7 +70,7 @@ function emptyLog(): CallLog {
  *
  * `accepts` is the socket seam's write budget: the first `accepts` writes answer
  * `true` and every write after them answers `false`, the way `net.Socket#write`
- * behaves past the high-water mark (§5).
+ * behaves past the high-water mark.
  */
 function fakeDeps(log: CallLog, accepts = Number.POSITIVE_INFINITY): PiToGoDeps {
   const child: HubChild = {
@@ -276,7 +276,7 @@ test("connect seam hands back a socket whose every hook fires", () => {
   ]);
 });
 
-test("the write seam reports the socket's backpressure verdict; onDrain binds its drain event (§5)", () => {
+test("the write seam reports the socket's backpressure verdict; onDrain binds its drain event ", () => {
   const log = emptyLog();
   const deps = fakeDeps(log, 1);
   const socket = deps.connectSocket("/scratch/api-hub.sock");
@@ -289,7 +289,7 @@ test("the write seam reports the socket's backpressure verdict; onDrain binds it
     socket.write('{"type":"delta","at":2,"text":"b"}\n'),
   ];
   assert.equal(typeof verdicts[0], "boolean", "the seam hands back the socket's verdict");
-  assert.deepEqual(verdicts, [true, false], "false past the high-water mark (§5)");
+  assert.deepEqual(verdicts, [true, false], "false past the high-water mark ");
   assert.deepEqual(log.socket, [
     "onDrain",
     'write:{"type":"delta","at":1,"text":"a"}',
@@ -320,7 +320,7 @@ test("the seam set is closed: no seam reaches the filesystem at construction", (
   assert.deepEqual(Object.keys(deps).toSorted(), [...SEAMS].toSorted());
 });
 
-test("defaultDeps().host carries all six host facts (§8, C4 ruling)", () => {
+test("defaultDeps().host carries all six host facts ", () => {
   const host = defaultDeps().host;
   assert.equal(typeof host.homeDir, "string");
   assert.equal(typeof host.hostname, "string");
@@ -343,7 +343,7 @@ test("the injected host record arrives exactly as the spec wrote it", () => {
   assert.deepEqual(fakeDeps(log).host, fakeHost);
 });
 
-test("documented constants carry the §15 modes and the probe budget", () => {
+test("documented constants carry the  modes and the probe budget", () => {
   assert.equal(STATE_DIR_MODE, 0o700);
   assert.equal(STATE_FILE_MODE, 0o600);
   assert.equal(PROBE_TIMEOUT_MS, 1000);

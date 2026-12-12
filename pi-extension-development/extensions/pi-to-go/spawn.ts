@@ -1,8 +1,8 @@
 /**
  * The api-hub launcher: probe, spawn, failure report, backoff and respawn
- * (pi-to-go.md §2 "API-hub lifecycle" and "Spawning and failure reporting").
+ *.
  *
- * The order §2 fixes, implemented exactly:
+ * The fixed order, implemented exactly:
  *
  * 1. Probe first. A live hub is connected to and nothing is spawned, so a second
  *    api-hub never exists. On success the bridge notifies once per pi start.
@@ -23,31 +23,31 @@
  *
  * The advertised name is checked with one IPv4-family lookup per pi start.
  * macOS answers a host's own `.local` name with `127.0.0.1`, so loopback counts
- * as resolution success and only a hard non-resolution is reported (§2).
+ * as resolution success and only a hard non-resolution is reported.
  *
  * The launcher never kills the api-hub — no `kill` call exists in this file
- * (§2, §6) — every boundary (spawn, probe, log read, notify, clock, timer,
+ * — every boundary (spawn, probe, log read, notify, clock, timer,
  * lookup) is a `deps.ts` seam, and every entry — `start`, `retryTick`, `arm`,
  * `checkAdvertisedName` and each armed timer — is closed-guarded, so a call after
  * `close()` is inert. A spec drives the whole state machine with no process, no
- * socket, no disk and no wall-clock wait (§11).
+ * socket, no disk and no wall-clock wait.
  */
 
 import { isLoopback } from "./config.ts";
 import type { HubChild, PiToGoDeps } from "./deps.ts";
 
-/** Prefix the hub writes on every line of its own failure log (§2). */
+/** Prefix the hub writes on every line of its own failure log. */
 export const HUB_FAILURE_PREFIX = "api-hub failed — ";
 
-/** Reported reason when a spawned hub wrote nothing to the log after the spawn (§2). */
+/** Reported reason when a spawned hub wrote nothing to the log after the spawn. */
 export const NO_LOG_REASON = "api-hub wrote no log after spawn";
 
-/** Toast text §2 fixes for a successful start. */
+/** Toast text text for a successful start. */
 export function readyMessage(advertiseName: string, port: number): string {
   return `pi-to-go ready at http://${advertiseName}:${String(port)}`;
 }
 
-/** Toast text §2 fixes for a reported failure. */
+/** Toast text text for a reported failure. */
 export function failureMessage(reason: string): string {
   return `pi-to-go: api-hub failed — ${reason}`;
 }
@@ -60,20 +60,20 @@ export function stripHubFailurePrefix(line: string): string {
   return line.startsWith(HUB_FAILURE_PREFIX) ? line.slice(HUB_FAILURE_PREFIX.length) : line;
 }
 
-/** Everything the launcher needs, resolved from config by the wiring (§10). */
+/** Everything the launcher needs, resolved from config by the wiring. */
 export interface LauncherOptions {
-  /** Interpreter for the detached hub: `process.execPath` when it is node (§10). */
+  /** Interpreter for the detached hub: `process.execPath` when it is node. */
   readonly command: string;
-  /** argv after the interpreter, from `buildHubArgv` (§10). */
+  /** argv after the interpreter, from `buildHubArgv`. */
   readonly args: readonly string[];
   readonly socketPath: string;
   readonly logPath: string;
-  /** The advertised name the ready toast prints and the lookup checks (§2). */
+  /** The advertised name the ready toast prints and the lookup checks. */
   readonly advertiseName: string;
   readonly port: number;
-  /** How long the child handle is held before `unref()` (§2). */
+  /** How long the child handle is held before `unref`. */
   readonly spawnWaitMs: number;
-  /** The tick a bridge that notices a dead hub respawns on (§2). */
+  /** The tick a bridge that notices a dead hub respawns on. */
   readonly retryMs: number;
   readonly backoffStartMs: number;
   readonly backoffMaxMs: number;
@@ -81,21 +81,21 @@ export interface LauncherOptions {
 
 /** What the launcher asks the bridge to do. */
 export interface LauncherHooks {
-  /** Open the bridge connection: a probe success, a spawn, a respawn (§2). */
+  /** Open the bridge connection: a probe success, a spawn, a respawn. */
   connect(): void;
-  /** True once `register` has been written on the current connection (§3). */
+  /** True once `register` has been written on the current connection. */
   isRegistered(): boolean;
 }
 
 /** The launcher handle. */
 export interface HubLauncher {
-  /** Startup: probe, then connect or spawn (§2). */
+  /** Startup: probe, then connect or spawn. */
   start(): Promise<void>;
-  /** `register` arrived: release the child handle and reset the backoff (§2). */
+  /** `register` arrived: release the child handle and reset the backoff. */
   onRegistered(): void;
   /**
    * The tick a bridge that noticed the hub died respawns on: re-probe, connect,
-   * and only spawn when nothing is listening (§2).
+   * and only spawn when nothing is listening.
    */
   retryTick(): Promise<void>;
   /**
@@ -103,25 +103,25 @@ export interface HubLauncher {
    * the first backoff tick. The wiring calls it right after `start()` spawns.
    */
   arm(): void;
-  /** One-shot IPv4-family check of the advertised name, notify only on non-resolution (§2). */
+  /** One-shot IPv4-family check of the advertised name, notify only on non-resolution. */
   checkAdvertisedName(): Promise<void>;
-  /** The reason last reported, null when nothing is outstanding (§2). */
+  /** The reason last reported, null when nothing is outstanding. */
   readonly failureReason: string | null;
-  /** Spawn count: the spawn-once rule is observable (§2). */
+  /** Spawn count: the spawn-once rule is observable. */
   readonly spawned: boolean;
-  /** How many times this launcher has spawned the hub (§2). */
+  /** How many times this launcher has spawned the hub. */
   readonly attempts: number;
-  /** Current backoff delay, so the progression and its reset are observable (§2). */
+  /** Current backoff delay, so the progression and its reset are observable. */
   readonly backoffMs: number;
-  /** True once the ready toast has fired for this pi start (§2). */
+  /** True once the ready toast has fired for this pi start. */
   readonly readyNotified: boolean;
-  /** Detach: cancel timers. Never kills the hub (§2, §6). */
+  /** Detach: cancel timers. Never kills the hub. */
   close(): void;
 }
 
 /**
  * Build the launcher. Construction touches nothing: `start()` is the first call
- * that probes, and `spawn()` is the only call that spawns (§11).
+ * that probes, and `spawn` is the only call that spawns.
  */
 export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks: LauncherHooks) {
   let child: HubChild | null = null;
@@ -139,7 +139,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
   let backoffTimer: { cancel(): void } | null = null;
   let retryTimer: { cancel(): void } | null = null;
 
-  /** Length of the log before this spawn: everything after it is this run's (§2). */
+  /** Length of the log before this spawn: everything after it is this run's. */
   const readLogBaseline = async (): Promise<number> => {
     try {
       return (await deps.readFile(options.logPath)).length;
@@ -149,7 +149,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     }
   };
 
-  /** The reason from the post-spawn window only — never a previous run's line (§2). */
+  /** The reason from the post-spawn window only — never a previous run's line. */
   const readFailureReason = async (): Promise<string> => {
     let text: string;
     try {
@@ -174,7 +174,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     deps.notify(readyMessage(options.advertiseName, options.port));
   };
 
-  /** Recovery clears the reported reason and the toast latch (§2). */
+  /** Recovery clears the reported reason and the toast latch. */
   const recovered = (): void => {
     lastNotifiedReason = null;
     failureReason = null;
@@ -187,7 +187,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     child = null;
   };
 
-  /** Notify once per distinct reason; the same reason never repeats a toast (§2). */
+  /** Notify once per distinct reason; the same reason never repeats a toast. */
   const reportReason = (reason: string): void => {
     failureReason = reason;
     if (reason === lastNotifiedReason) return;
@@ -195,7 +195,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     deps.notify(failureMessage(reason), "error");
   };
 
-  /** The next backoff delay: the current one, then doubled to the cap (§2). */
+  /** The next backoff delay: the current one, then doubled to the cap. */
   const takeBackoff = (): number => {
     const current = backoffMs;
     backoffMs = Math.min(backoffMs * 2, options.backoffMaxMs);
@@ -228,7 +228,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
 
   /**
    * The failure report path, on a backoff tick: re-probe first, and only read the
-   * log when nothing answered (§2 steps 1-2).
+   * log when nothing answered.
    */
   const checkAfterSpawn = async (): Promise<void> => {
     if (closed) return;
@@ -240,7 +240,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     }
     const probe = await deps.probeSocket(options.socketPath);
     if (probe.ok) {
-      // A sibling bridge won the bind race: connect silently, report nothing (§2).
+      // A sibling bridge won the bind race: connect silently, report nothing.
       releaseChild();
       recovered();
       hooks.connect();
@@ -267,7 +267,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     },
     onRegistered(): void {
       // `register` arrived: the hub is live, so the child handle goes and the
-      // backoff resets (§2).
+      // backoff resets.
       releaseChild();
       recovered();
       notifyReady();
@@ -280,13 +280,13 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
         hooks.connect();
         return;
       }
-      // Nothing is listening: respawn, then back off before checking again (§2).
+      // Nothing is listening: respawn, then back off before checking again.
       await spawnHub();
       armBackoff();
     },
     arm(): void {
       if (closed) return;
-      // Hold the child handle for `spawnWaitMs`, then let the hub outlive pi (§2).
+      // Hold the child handle for `spawnWaitMs`, then let the hub outlive pi.
       if (waitTimer === null) {
         waitTimer = deps.setTimer(options.spawnWaitMs, () => {
           waitTimer = null;
@@ -301,7 +301,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
       try {
         const resolved = await deps.lookup(options.advertiseName);
         // Loopback counts as resolution success: macOS answers a host's own
-        // `.local` name with 127.0.0.1, so the laptop itself never toasts (§2).
+        // `.local` name with 127.0.0.1, so the laptop itself never toasts.
         if (isLoopback(resolved.address)) return;
       } catch {
         deps.notify(`pi-to-go: ${options.advertiseName} does not resolve`, "warning");
@@ -325,7 +325,7 @@ export function createLauncher(deps: PiToGoDeps, options: LauncherOptions, hooks
     close(): void {
       closed = true;
       // Timers only. The api-hub is never killed: no `kill` call exists in this
-      // file, and the child handle is released with `unref()` alone (§2, §6).
+      // file, and the child handle is released with `unref` alone.
       if (waitTimer !== null) {
         waitTimer.cancel();
         waitTimer = null;

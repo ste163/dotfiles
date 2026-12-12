@@ -1,10 +1,10 @@
 /**
- * View: the settled `turn[]` builder over injected session entries (§6 Building
- * history, §11 history and stopped bullets).
+ * View: the settled `turn[]` builder over injected session entries (Building
+ * history, history and stopped bullets).
  *
  * Entries are literals typed as pi's `SessionEntry`, so these specs assert
  * grouping, the cap, `turn.id`, the `stopReason` collapse, user-text accumulation
- * and the truncation rule with no session file and no pi runtime (§11).
+ * and the truncation rule with no session file and no pi runtime.
  */
 
 import { strict as assert } from "node:assert";
@@ -31,7 +31,7 @@ const usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-/** §10 default-shaped options, with a timestamp fallback a spec can assert on. */
+/** default-shaped options, with a timestamp fallback a spec can assert on. */
 const options = (overrides: Partial<ViewOptions> = {}): ViewOptions => ({
   historyTurns: 40,
   viewTailChars: 800,
@@ -97,7 +97,7 @@ const text = (value: string): AssistantPayload["content"][number] => ({
   text: value,
 });
 
-/** A text block of a user message, typed by pi's own user payload (§6 step 2).
+/** A text block of a user message, typed by pi's own user payload.
  * `UserMessage.content` is `string | (TextContent | ImageContent)[]`, so the block
  * type is the element type of the array branch, not the indexed union. */
 type UserBlock = Extract<UserPayload["content"], readonly unknown[]>[number];
@@ -106,7 +106,7 @@ const userTextBlock = (value: string): UserBlock => ({
   text: value,
 });
 
-/** pi's non-text assistant blocks: the ones the text rule drops (§6). */
+/** pi's non-text assistant blocks: the ones the text rule drops. */
 const thinkingBlock = (): AssistantPayload["content"][number] => ({
   type: "thinking",
   thinking: "private reasoning",
@@ -119,7 +119,7 @@ const toolCallBlock = (): AssistantPayload["content"][number] => ({
   arguments: {},
 });
 
-test("one assistant message is one turn, with its tool rows appended (§6 steps 3-4)", () => {
+test("one assistant message is one turn, with its tool rows appended ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "fix the bug"),
     assistantEntry("a1", "2023-01-01T00:00:01.000Z", [text("working on it")], "toolUse"),
@@ -146,14 +146,14 @@ test("one assistant message is one turn, with its tool rows appended (§6 steps 
   });
 });
 
-test("a toolResult with no assistant turn has no row to append to (§6 step 4)", () => {
+test("a toolResult with no assistant turn has no row to append to ", () => {
   const entries: SessionEntry[] = [
     toolResultEntry("t1", "2023-01-01T00:00:00.000Z", "c1", "ls", true),
   ];
   assert.deepEqual(buildTurns(entries, options()), []);
 });
 
-test("isError maps to the error tool state (§6 step 4)", () => {
+test("isError maps to the error tool state ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "run it"),
     assistantEntry("a1", "2023-01-01T00:00:01.000Z", [text("running")], "toolUse"),
@@ -167,7 +167,7 @@ test("isError maps to the error tool state (§6 step 4)", () => {
   ]);
 });
 
-test("history keeps the last historyTurns turns, newest last (§6 step 5)", () => {
+test("history keeps the last historyTurns turns, newest last ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "one"),
     assistantEntry("a1", "2023-01-01T00:00:01.000Z", [text("reply one")]),
@@ -183,13 +183,13 @@ test("history keeps the last historyTurns turns, newest last (§6 step 5)", () =
   assert.deepEqual(buildTurns(entries, options({ historyTurns: 0 })), []);
 });
 
-test("the turn in flight is absent from history: it has no assistant entry (§3)", () => {
+test("the turn in flight is absent from history: it has no assistant entry ", () => {
   // A prompt submitted and streaming has a user entry and no assistant entry yet.
   const entries: SessionEntry[] = [userEntry("u1", "2023-01-01T00:00:00.000Z", "in flight")];
   assert.deepEqual(buildTurns(entries, options()), []);
 });
 
-test("turn.id is the assistant entry id, passed through (§6 step 3, §11)", () => {
+test("turn.id is the assistant entry id, passed through ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "hi"),
     assistantEntry("assistant-entry-42", "2023-01-01T00:00:01.000Z", [text("hello")]),
@@ -197,7 +197,7 @@ test("turn.id is the assistant entry id, passed through (§6 step 3, §11)", () 
   assert.equal(buildTurns(entries, options())[0]?.id, "assistant-entry-42");
 });
 
-test("stopReason collapses length, toolUse, deferred and pending to null (§3, §11)", () => {
+test("stopReason collapses length, toolUse, deferred and pending to null ", () => {
   const expected: Record<AssistantPayload["stopReason"], Turn["stopped"]> = {
     stop: "stop",
     aborted: "aborted",
@@ -215,7 +215,7 @@ test("stopReason collapses length, toolUse, deferred and pending to null (§3, �
   }
 });
 
-test("an aborted run and a provider error render as outcomes, not as a finished reply (§3)", () => {
+test("an aborted run and a provider error render as outcomes, not as a finished reply ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "long task"),
     assistantEntry("a1", "2023-01-01T00:00:01.000Z", [text("stopped early")], "aborted"),
@@ -228,7 +228,7 @@ test("an aborted run and a provider error render as outcomes, not as a finished 
   );
 });
 
-test("several steers before one reply join their user text with newlines (§3, §6 step 2)", () => {
+test("several steers before one reply join their user text with newlines ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "first steer"),
     userEntry("u2", "2023-01-01T00:00:01.000Z", "second steer"),
@@ -236,10 +236,10 @@ test("several steers before one reply join their user text with newlines (§3, �
   ];
   const turns = buildTurns(entries, options());
   assert.equal(turns[0]?.userText, "first steer\nsecond steer");
-  assert.equal(turns.length, 1, "the accumulated text is taken once (§6 step 3)");
+  assert.equal(turns.length, 1, "the accumulated text is taken once ");
 });
 
-test("user content that is a block array joins through the same rule (§6)", () => {
+test("user content that is a block array joins through the same rule ", () => {
   const entries: SessionEntry[] = [
     messageEntry("u1", "2023-01-01T00:00:00.000Z", {
       role: "user",
@@ -251,7 +251,7 @@ test("user content that is a block array joins through the same rule (§6)", () 
   assert.equal(buildTurns(entries, options())[0]?.userText, "line one");
 });
 
-test("an assistant message with no preceding user message opens a turn with empty userText (§6 step 6)", () => {
+test("an assistant message with no preceding user message opens a turn with empty userText ", () => {
   const entries: SessionEntry[] = [
     assistantEntry("a1", "2023-01-01T00:00:01.000Z", [text("continuation")]),
   ];
@@ -261,7 +261,7 @@ test("an assistant message with no preceding user message opens a turn with empt
   assert.equal(turns[0]?.assistantText, "continuation");
 });
 
-test("every non-message entry type is skipped, and system messages never appear (§6 step 1)", () => {
+test("every non-message entry type is skipped, and system messages never appear ", () => {
   const entries: SessionEntry[] = [
     {
       type: "session_info",
@@ -319,7 +319,7 @@ test("the message-entry guard narrows the entries the builder reads", () => {
   );
 });
 
-test("turn.at is epoch ms converted from the ISO entry timestamp (§3)", () => {
+test("turn.at is epoch ms converted from the ISO entry timestamp ", () => {
   const entries: SessionEntry[] = [
     userEntry("u1", "2023-01-01T00:00:00.000Z", "prompt"),
     assistantEntry("a1", "2023-01-01T12:30:15.500Z", [text("reply")]),
@@ -327,14 +327,14 @@ test("turn.at is epoch ms converted from the ISO entry timestamp (§3)", () => {
   assert.equal(buildTurns(entries, options())[0]?.at, Date.parse("2023-01-01T12:30:15.500Z"));
 });
 
-test("an unparsable entry timestamp falls back to the injected clock, never NaN (§3)", () => {
+test("an unparsable entry timestamp falls back to the injected clock, never NaN ", () => {
   const entries: SessionEntry[] = [assistantEntry("a1", "not a timestamp", [text("reply")])];
   const turns = buildTurns(entries, options({ fallbackAt: 1_700_000_000_000 }));
   assert.equal(turns[0]?.at, 1_700_000_000_000);
   assert.equal(Number.isFinite(turns[0]?.at ?? Number.NaN), true);
 });
 
-test("assistantText is tailed to viewTailChars with the ellipsis only on a real cut (§11)", () => {
+test("assistantText is tailed to viewTailChars with the ellipsis only on a real cut ", () => {
   const short = [text("short reply")];
   const long = [text("z".repeat(900))];
   const entries: SessionEntry[] = [
@@ -349,7 +349,7 @@ test("assistantText is tailed to viewTailChars with the ellipsis only on a real 
   assert.equal(turns[1]?.assistantText.endsWith("..."), true);
 });
 
-test("history text is the same string the stream produces from the same blocks (§6, §11)", () => {
+test("history text is the same string the stream produces from the same blocks ", () => {
   const blocks = [
     thinkingBlock(),
     text("first paragraph"),

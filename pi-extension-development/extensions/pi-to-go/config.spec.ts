@@ -1,4 +1,4 @@
-/** Config: §10 defaults, env overrides, address rules, hub argv, mode gate. */
+/** Config: defaults, env overrides, address rules, hub argv, mode gate. */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -53,7 +53,7 @@ test("STATUS_KEY is the footer slot name", () => {
   assert.equal(STATUS_KEY, "pi-to-go");
 });
 
-test("§10 scalar defaults appear exactly as specified", () => {
+test("scalar defaults appear exactly as specified", () => {
   assert.deepEqual(DEFAULTS, {
     port: 4599,
     batchMs: 200,
@@ -62,7 +62,7 @@ test("§10 scalar defaults appear exactly as specified", () => {
     retryMs: 2000,
     backoffStartMs: 5000,
     backoffMaxMs: 60000,
-    graceMs: 30000,
+    graceMs: 5000,
     requestTimeoutMs: 5000,
     sseQueueFrames: 1000,
     historyTurns: 40,

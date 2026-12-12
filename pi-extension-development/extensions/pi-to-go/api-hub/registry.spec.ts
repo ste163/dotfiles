@@ -1,11 +1,11 @@
 /**
  * The bridge table: publish-after-registration, protocol refusal, prune on
  * socket close, the per-harness `clients` push, frame fan-out, and the answering
- * bridge id a `reply` line is forwarded with (pi-to-go.md §3 The bridge channel,
- * §5).
+ * bridge id a `reply` line is forwarded with (
+ *).
  *
  * Every bridge is a fake `HubSocket` — nothing binds, connects or writes to a
- * file, and every hub-side effect lands in a log array a test reads back (§11,
+ * file, and every hub-side effect lands in a log array a test reads back (
  * repo AGENTS.md).
  */
 
@@ -151,7 +151,7 @@ test("a bridge is published only after its register line has been processed", ()
   registryUnderTest.attach(socket);
   assert.deepEqual(registryUnderTest.harnesses(), []);
   assert.equal(registryUnderTest.bridges(), 0);
-  // Frames from a socket that has not registered publish nothing (§3).
+  // Frames from a socket that has not registered publish nothing.
   socket.emit(`${JSON.stringify({ type: "delta", at: 1, text: "early" })}\n`);
   assert.deepEqual(registryUnderTest.harnesses(), []);
   assert.equal(watch.logs[0], "ignored delta from an unregistered bridge socket");
@@ -196,7 +196,7 @@ test("a protocol mismatch is refused, logged, and the socket is destroyed", () =
 test('the pre-C11 protocol tag "1" is refused on the "2" hub and never published (C11 ruling 4)', () => {
   const watch = spy();
   const registryUnderTest = registry(watch);
-  assert.equal(PROTOCOL, "2", "the hub's own tag moved with the frame set (§2, §10)");
+  assert.equal(PROTOCOL, "2", "the hub's own tag moved with the frame set ");
   const socket = testSocket();
   registryUnderTest.attach(socket);
   socket.emit(`${registerLine({ protocol: "1", id: "oldh01" })}\n`);
@@ -211,7 +211,7 @@ test('the pre-C11 protocol tag "1" is refused on the "2" hub and never published
   registryUnderTest.attach(current);
   current.emit(`${registerLine({ id: "newh02" })}\n`);
   assert.equal(registryUnderTest.bridges(), 1);
-  assert.deepEqual(registryUnderTest.harness("newh02"), harness, "published at register (§3)");
+  assert.deepEqual(registryUnderTest.harness("newh02"), harness, "published at register ");
   assert.deepEqual(
     registryUnderTest.harnesses().map((row) => row.cwd),
     [harness.cwd],
@@ -312,7 +312,7 @@ test("bridge frames fan out to that harness's subscribers only", () => {
   ]);
 });
 
-test("a user line fans out as a user frame carrying origin and reqId, unchanged (§3, C11)", () => {
+test("a user line fans out as a user frame carrying origin and reqId, unchanged ", () => {
   const watch = spy();
   const registryUnderTest = registry(watch, [21]);
   const socket = testSocket();
@@ -411,7 +411,7 @@ test("a reply line goes to the router with the answering bridge id, and never to
     { reply: { type: "reply", reqId: "r1", ok: true, data: { turns: [] } }, bridgeId: harness.id },
   ]);
   // The identity is a hub-side argument: the line the bridge sent is forwarded
-  // unchanged, so no wire field carries a bridge id (§3).
+  // unchanged, so no wire field carries a bridge id.
   const line = watch.replies[0]?.reply as unknown as Record<string, unknown>;
   assert.deepEqual(Object.keys(line).toSorted(), ["data", "ok", "reqId", "type"]);
   assert.deepEqual(frames, []);
@@ -493,7 +493,7 @@ test("the same id on a second socket re-registers, and the old socket's late clo
   assert.equal(registryUnderTest.clients(), 1);
 
   // The hub restarts under a bridge: the same id arrives on a second socket, and
-  // the streams already open on this harness stay open (§2: a bridge re-registers,
+  // the streams already open on this harness stay open (: a bridge re-registers,
   // clients stay), so the live socket answers for the id.
   const live = testSocket();
   registryUnderTest.attach(live);
@@ -510,10 +510,10 @@ test("the same id on a second socket re-registers, and the old socket's late clo
 
   // The old socket's close arrives late, after the re-registration. It owns
   // nothing: the live row stays published, its streams stay open, and the harness
-  // is never reported gone, so the router never closes them (§5).
+  // is never reported gone, so the router never closes them.
   stale.close();
   assert.equal(registryUnderTest.bridges(), 1, "the live row stays published");
-  assert.deepEqual(watch.gone, [], "a stale socket's close never reports the harness as gone (§5)");
+  assert.deepEqual(watch.gone, [], "a stale socket's close never reports the harness as gone ");
   assert.equal(registryUnderTest.clients(), 1, "the live row's streams are untouched");
   assert.equal(
     watch.logs.length,

@@ -1,21 +1,21 @@
 /**
- * The pi-to-go end-to-end driver (pi-to-go.md §11, brief C5): milestone M4's real
+ * The pi-to-go end-to-end driver : real
  * gate. Plain node, no dependency, a script and not a spec — it runs a real api-hub,
  * two real `pi --mode rpc` harnesses bridged to it, and the real local model at
- * `http://192.168.4.32:8080/v1`, then asserts the whole §11 list in order.
+ * `http://192.168.4.32:8080/v1`, then asserts the whole list in order.
  *
  * Nothing here is gated or skipped: the provider is proved reachable first, and an
- * unreachable provider fails the run immediately with a non-zero exit (§11). The
+ * unreachable provider fails the run immediately with a non-zero exit . The
  * driver owns the whole show, so every child, every hub and the scratch tree it
  * creates are torn down on every exit path, including a thrown assertion.
  *
- * Scratch (brief C5): everything under `pi-extension-development/.pi-to-go-e2e/`
+ * Scratch : everything under `pi-extension-development/.pi-to-go-e2e/`
  * (gitignored), created by this script and emptied by it. The five `PI_TO_GO_*`
- * overrides (§10) go to the api-hub and to every pi child, so nothing touches
+ * overrides go to the api-hub and to every pi child, so nothing touches
  * `~/.pi-to-go/` and nothing touches a live hub. The scratch port is asserted free
  * before anything binds it. Children run with `--mode rpc`, `--session-dir` and
  * `--agent-dir` inside the scratch tree, a scratch `models.json` declaring the
- * steambox provider at the LAN address (never the `.local` name — §13 limit 13),
+ * steambox provider at the LAN address (never the `.local` name — limit 13),
  * `--no-extensions` so only what the run needs loads, and `-e` pointing at this
  * extension (plus the dialog fixture where the blocked leg needs it).
  *
@@ -55,7 +55,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
 
-// --- Layout (§15, brief C5) ---
+// --- Layout ---
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** `extensions/pi-to-go`: the extension this run bridges. */
@@ -105,7 +105,7 @@ const err = (...args) => {
   console.error(line);
 };
 
-/** §11: the run is always against the LAN address of the steambox host. */
+/** the run is always against the LAN address of the steambox host. */
 const PROVIDER_MODELS_URL = "http://192.168.4.32:8080/v1/models";
 const PROVIDER_BASE_URL = "http://192.168.4.32:8080/v1";
 const PROVIDER_MODEL = "swift-1.5-iq3_xxs";
@@ -113,16 +113,16 @@ const PROVIDER_MODEL = "swift-1.5-iq3_xxs";
 /** The fixture command the blocked leg fires, the name `ask-dialog.ts` registers. */
 const ASK_COMMAND = "/pi-to-go-ask";
 
-/** A scratch port, deliberately away from the 4599 default (§10). */
+/** A scratch port, deliberately away from the 4599 default. */
 const PORT = 45199;
 /**
- * A second scratch port for the origin leg (brief C9): the run's own hub is
+ * A second scratch port for the origin leg : the run's own hub is
  * listening on `PORT` for the whole run, so the leg's hub needs a port of its own.
  * Both are far from the plan's 4599, which is the user's live hub and never probed.
  */
 const ORIGIN_PORT = 45198;
 /**
- * A third scratch port for the protocol gate (brief C11): the gate needs a hub that
+ * A third scratch port for the protocol gate : the gate needs a hub that
  * is nobody else's, so a refused register cannot be confused with a live harness.
  * Also far from the user's live hub on 4599, which is never probed.
  */
@@ -133,12 +133,12 @@ const PROTO_PORT = 45197;
  * and a bridge reporting anything else is refused at register.
  */
 const PROTOCOL_TAG = "2";
-/** The mixed-case advertised name the origin leg puts in play (brief C9). */
+/** The mixed-case advertised name the origin leg puts in play. */
 const MIXED_CASE_HOST = "Mac-Pro.Local";
 /** The plan's default port, asserted distinct from the scratch port. */
 const DEFAULT_PORT = 4599;
 
-// Timeouts. Generous for a local 262k-context model (§11); every wait has one.
+// Timeouts. Generous for a local 262k-context model; every wait has one.
 const T = {
   provider: 15_000,
   hubStart: 20_000,
@@ -154,13 +154,23 @@ const T = {
   kill: 30_000,
   clients: 45_000,
   respawn: 120_000,
-  grace: 75_000,
+  grace: 15_000,
   refusal: 30_000,
   timeout504: 20_000,
 };
 
-/** §10 keepalive interval, mirrored for the cadence assertion. */
+/** keepalive interval, mirrored for the cadence assertion. */
 const KEEPALIVE_MS = 15_000;
+
+/**
+ * Hub grace window, mirrored for the grace-exit assertion. The hub exits this long
+ * after its last bridge disconnects, so a pi restart inside the window keeps the same
+ * hub and the same port; past it the port is free and the next session spawns one.
+ */
+const GRACE_MS = 5_000;
+
+/** Poll and timer slack the grace assertion allows the measured exit. */
+const GRACE_SLACK_MS = 6_000;
 
 // --- Process bookkeeping: the driver kills only what it started ---
 
@@ -197,7 +207,7 @@ const killStarted = () => {
 
 let passed = 0;
 const assertionNames = [];
-/** Wall clock from the start of the run, printed with every assertion (§11 timings). */
+/** Wall clock from the start of the run, printed with every assertion. */
 let runStartedAt = Date.now();
 const elapsed = () => `${((Date.now() - runStartedAt) / 1_000).toFixed(1)}s`;
 
@@ -209,7 +219,7 @@ const ok = (name, detail) => {
   );
 };
 
-/** Fail loudly: name, detail, non-zero exit. Nothing is weakened (§11). */
+/** Fail loudly: name, detail, non-zero exit. Nothing is weakened. */
 const check = (name, condition, detail) => {
   if (condition) {
     ok(name, detail);
@@ -289,7 +299,7 @@ const portStateOf = (host, port = PORT) =>
     });
   });
 
-/** The §3 harness shape, checked field by field as it arrives over HTTP. */
+/** The harness shape, checked field by field as it arrives over HTTP. */
 const shapeOk = (harness) =>
   typeof harness.id === "string" &&
   typeof harness.cwd === "string" &&
@@ -334,7 +344,7 @@ const startPoller = (host) => {
   return tick();
 };
 
-/** Dependent waits recurse; a timeout on every one of them (§11). */
+/** Dependent waits recurse; a timeout on every one of them. */
 const waitFor = async (label, timeoutMs, condition) => {
   const startedAt = Date.now();
   const tick = async () => {
@@ -405,7 +415,7 @@ const makeTree = () => {
   }
   // The scratch provider block, copied in shape from the real one: the address,
   // never the `.local` name, and the real file's `"apiKey": "local"` dummy. No
-  // secret of any kind is written here (brief C5 ruling 4).
+  // secret of any kind is written here.
   writeFileSync(
     scratchPath("agent", "models.json"),
     `${JSON.stringify(
@@ -427,7 +437,7 @@ const makeTree = () => {
   );
 };
 
-/** The bind address: this machine's LAN IPv4, resolved, never hardcoded (§2). */
+/** The bind address: this machine's LAN IPv4, resolved, never hardcoded. */
 const lanAddress = () => {
   const interfaces = networkInterfaces();
   const names = ["en0", "en1"];
@@ -444,15 +454,15 @@ const lanAddress = () => {
   return null;
 };
 
-/** The five `PI_TO_GO_*` overrides for one leg (§10). Nothing reaches `~/.pi-to-go/`. */
+/** The five `PI_TO_GO_*` overrides for one leg . Nothing reaches `~/.pi-to-go/`. */
 const hubEnv = (base, host, over = {}) => ({
   PI_TO_GO_PORT: String(over.port ?? PORT),
   PI_TO_GO_SOCKET: scratchPath(base, "api-hub.sock"),
   PI_TO_GO_LOG: scratchPath(base, "logs", "api-hub.log"),
   PI_TO_GO_BIND_HOST: host,
-  // The address, not the `.local` name: an mDNS lookup costs seconds here (§13 limit 13).
+  // The address, not the `.local` name: an mDNS lookup costs seconds here.
   // `over.advertiseHost` is the only place a *name* enters the driver, and the origin
-  // leg (brief C9) is exactly why: an IPv4 literal has no case, so a case-folded
+  // leg is exactly why: an IPv4 literal has no case, so a case-folded
   // hostname guard is invisible while every advertised host is an address.
   PI_TO_GO_ADVERTISE_HOST: over.advertiseHost ?? host,
 });
@@ -461,7 +471,7 @@ const hubUrl = (host) => `http://${host}:${String(PORT)}`;
 
 // --- The api-hub process ---
 
-/** Spawn the hub detached, exactly as a bridge spawns it (§2). */
+/** Spawn the hub detached, exactly as a bridge spawns it. */
 const startHub = (base, host, over = {}) => {
   const proc = spawn(process.execPath, [HUB_ENTRY], {
     cwd: scratchPath(base),
@@ -523,14 +533,14 @@ const post = async (host, path, body, timeoutMs) => {
   return { status: res.status, text, json };
 };
 
-// --- The page's one-file contract (§3 Static serving, brief C10) ---
+// --- The page's one-file contract ---
 
 /**
  * The accepted PoC page's byte size, the floor the app page must clear: the C10 shell
  * is the same one file, with the reducer and the shell styles added.
  */
 const PAGE_BASELINE_BYTES = 6733;
-/** The palette marker the app page's `:root` block carries (brief C10). */
+/** The palette marker the app page's `:root` block carries. */
 const PALETTE_MARKER = "--pi-accent";
 /**
  * Every mount id the page's reducer writes into. A page that renders nothing in a
@@ -544,7 +554,7 @@ const srcHrefValues = (html) =>
     (match) => match[1] ?? match[2] ?? "",
   );
 
-// --- The served page's reducer, exercised in-process (brief C11 ruling 2) ---
+// --- The served page's reducer, exercised in-process ---
 //
 // The page has no spec file and needs none: its contract is the reducer, and the
 // reducer is a pure function. This harness extracts the served page's own inline
@@ -734,7 +744,7 @@ const pageReducerFacts = async (served) => {
  * scratch unix socket. No `pi` process is involved: the harness exists so the hub's
  * POST guards run at all (the harness lookup answers 404 before them), and its
  * socket never answers a forwarded request — which no leg request can reach, because
- * every body in the origin leg dies at a guard (brief C9). The socket stays open for
+ * every body in the origin leg dies at a guard . The socket stays open for
  * the leg: closing it would prune the row and arm the hub's grace exit.
  */
 const registerScratchHarness = (base, harness, protocol = PROTOCOL_TAG) =>
@@ -752,7 +762,7 @@ const registerScratchHarness = (base, harness, protocol = PROTOCOL_TAG) =>
 
 /**
  * A `waitFor` for a condition that can only be measured asynchronously and answers
- * with something other than "free" — the protocol gate's discovery reads (brief C11).
+ * with something other than "free" — the protocol gate's discovery reads.
  * Timeouts are loud (a fail, never an assertion), so it adds no assertion count.
  */
 const waitForProbe = async (label, timeoutMs, probe) => {
@@ -856,7 +866,7 @@ const framesOf = (client, type) =>
 
 /**
  * The stream's whole frame census, hub-stamped and client-arrived. A failed stream
- * assertion prints this, so the run reports the frames it saw (§11: fail loudly).
+ * assertion prints this, so the run reports the frames it saw.
  */
 const frameCensus = (client) =>
   client.frames.map(
@@ -876,7 +886,7 @@ const waitForFrame = (client, timeoutMs, label, predicate) =>
 
 // --- The RPC child ---
 
-/** Answer shapes for the blocking `extension_ui_request` methods (§11). */
+/** Answer shapes for the blocking `extension_ui_request` methods. */
 const uiResponse = (request) => {
   if (request.method === "confirm")
     return { type: "extension_ui_response", id: request.id, confirmed: true };
@@ -902,8 +912,8 @@ const startChild = (name, host, base, extraExtensions) => {
     "steambox",
     "--model",
     PROVIDER_MODEL,
-    // §11: a 262k-context local model against a 700s wall clock. The thinking level
-    // is a run knob, not an assertion: every §11 assertion reads frame shapes and
+    //a 262k-context local model against a 700s wall clock. The thinking level
+    // is a run knob, not an assertion: every assertion reads frame shapes and
     // state transitions, and none of them reads model prose.
     "--thinking",
     "minimal",
@@ -1013,7 +1023,7 @@ const lastStatus = (child) => {
 const eventCount = (child, type) => child.events.filter((event) => event.type === type).length;
 
 /**
- * The whole §11 list, in order. Independent waits run under `Promise.all`; legs that
+ * The whole list, in order. Independent waits run under `Promise.all`; legs that
  * depend on each other are one async function that recurses into the next. Every wait
  * carries a timeout; the first failed assertion throws and `main` tears everything down.
  */
@@ -1023,7 +1033,7 @@ const run = async () => {
   log(`bind and advertise host: ${host}`);
   makeTree();
 
-  // --- Provider first, loudly. Unreachable ends the run: no gating, no skipping (§11) ---
+  // --- Provider first, loudly. Unreachable ends the run: no gating, no skipping ---
   const provider = await fetch(PROVIDER_MODELS_URL, { signal: AbortSignal.timeout(T.provider) })
     .then(async (res) => ({ status: res.status, json: await res.json() }))
     .catch((error) => ({ status: 0, json: null, error: String(error.code ?? error.message) }));
@@ -1039,7 +1049,7 @@ const run = async () => {
   const portState = await portStateOf(host);
   check("0-scratch-port-free", portState === "free", `port ${String(PORT)}: ${portState}`);
 
-  // --- The api-hub, on the scratch socket, log, port and addresses (§10) ---
+  // --- The api-hub, on the scratch socket, log, port and addresses ---
   const hub = startHub("run", host);
   const listening = await waitFor("the hub logging that it listens", T.hubStart, () => {
     const line = logLines("run").find((candidate) => candidate.startsWith("api-hub listening on "));
@@ -1048,15 +1058,16 @@ const run = async () => {
   ok("0-api-hub-started", listening);
   void startPoller(host);
 
-  // --- The page, served from the exact WEB_ROOT that static.ts resolves (§3) ---
+  // --- The page, served from the exact WEB_ROOT that static.ts resolves ---
   const root = await get(host, "/", T.http);
   const webPath = await get(host, "/web/index.html", T.http);
   const served = root.text;
   const pageBytes = Buffer.byteLength(served, "utf8");
   const styleBlocks = (served.match(/<style\b/g) ?? []).length;
   const externalRefs = srcHrefValues(served).filter((value) => value.includes("http://"));
-  // Brief C10 restates this leg's letter, not its intent: the accepted page had no CSS
-  // at all, and the app page has exactly one `<style>` block and no other asset. The
+  // This leg's letter changed when the page gained a style block; its intent is the
+  // accepted page's: the accepted page had no CSS at all, and the app page has exactly
+  // one `<style>` block and no other asset. The
   // one-file contract is what the leg proves — one style block, no `<link rel>`, no
   // `<script src>`, no external URL in any `src`/`href`, and a page that grew past the
   // accepted one.
@@ -1088,7 +1099,7 @@ const run = async () => {
     `GET /api/harnesses -> ${String(emptyList.status)} ${JSON.stringify(emptyList.json)}`,
   );
 
-  // --- Brief C11: the served page's reducer, run in-process against a stubbed DOM ---
+  // --- the served page's reducer, run in-process against a stubbed DOM ---
   // The page ships with no spec file: its contract is the reducer, and the reducer is
   // proven here by feeding the served page's own script the frames it must handle.
   const reducerFacts = await pageReducerFacts(served);
@@ -1114,7 +1125,7 @@ const run = async () => {
     `user(bridge,reqId) -> turn_start -> delta -> tool -> turn_end(aborted) in node:vm: user line ${JSON.stringify(reducerFacts.userTextBeforeDelta)} rendered with ${String(reducerFacts.asstRowsBeforeDelta)} assistant rows before any delta; reducer touched no DOM across ${String(reducerFacts.appliedCounts.length)} applies (chat children ${JSON.stringify(reducerFacts.appliedCounts)} against ${String(reducerFacts.baseChildren)}); 1 turn row, ${String(reducerFacts.userRows)} user row (${String(reducerFacts.emptyUserRows)} empty), ${String(reducerFacts.blocks)} injected block${reducerFacts.reqId === undefined ? "" : ` reqId ${reducerFacts.reqId}`}, ${String(reducerFacts.toolRows)} tool row ${JSON.stringify(reducerFacts.toolText)}, stamp ${JSON.stringify(reducerFacts.stopText)}, turn.open ${String(reducerFacts.open)}`,
   );
 
-  // --- §11.1: two real bridged rpc harnesses ---
+  // --- two real bridged rpc harnesses ---
   const a = startChild("a", host, "run", []);
   const b = startChild("b", host, "run", [FIXTURE]);
   const two = await waitFor("both harnesses published", T.register, () => {
@@ -1147,7 +1158,7 @@ const run = async () => {
   a.harnessId = two.first.id;
   b.harnessId = two.second.id;
 
-  // --- §11.2: discovery lists both with live state ---
+  // --- discovery lists both with live state ---
   const listed = two.list;
   check(
     "2-discovery-lists-both-with-live-state",
@@ -1160,7 +1171,7 @@ const run = async () => {
       .join("; "),
   );
 
-  // --- §11.3 (stream on b) and §11.5/4/6 (chat on a): independent, so they run together ---
+  // --- (stream on b) and /4/6 (chat on a): independent, so they run together ---
   const keepaliveLeg = async () => {
     const streamB = await openStream(host, b.harnessId, "b");
     const opening = await waitForFrame(
@@ -1181,7 +1192,7 @@ const run = async () => {
     // Cadence is measured on the hub's own `at` stamps: one client read can carry
     // several frames, and every frame in a chunk shares one arrival time, so the
     // client clock cannot measure a 15000ms interval. `frame.at` is the hub's
-    // ticker stamp, which is the interval §11 asserts (§3, §10).
+    // ticker stamp, which is the interval asserts.
     const stamps = framesOf(streamB, "keepalive").map((frame) => frame.at);
     const gaps = stamps.slice(1).map((at, index) => at - (stamps[index] ?? 0));
     const smallest = gaps.length === 0 ? 0 : Math.min(...gaps);
@@ -1217,8 +1228,8 @@ const run = async () => {
       "turn_start",
       (frame) => frame.type === "turn_start",
     );
-    // Brief C11 leg 1: pi's own delivery point reaches the stream, so the user frame
-    // of this run is on it before the run's first delta. `openedAt` is the client clock
+    // pi's own delivery point reaches the stream, so the user frame of this run
+    // is on it before the run's first delta. `openedAt` is the client clock
     // stamped right before the POST, so only this run's frames can match.
     const userFrame = await waitForFrame(
       streamA,
@@ -1294,8 +1305,8 @@ const run = async () => {
       `${String(rows.length)} settled row: userText ${JSON.stringify(first?.userText)}, assistantText ${String(first?.assistantText.length ?? 0)} chars, stopped ${JSON.stringify(first?.stopped)}`,
     );
 
-    // Brief C11 leg 2: the live stream says why the turn ended, and it says the same
-    // thing the settled-only history says (§3: `turn_end { at, id, stopped }`).
+    // The live stream says why the turn ended, and it says the same thing
+    // the settled-only history says.
     const stoppedRow = rows.find((row) => row.id === turnEnd.frame.id);
     check(
       "17-turn-end-carries-stopped-and-the-settled-history-agrees",
@@ -1307,7 +1318,7 @@ const run = async () => {
       `turn_end id ${turnEnd.frame.id} carries stopped ${JSON.stringify(turnEnd.frame.stopped)}; the settled history's row for that id carries ${JSON.stringify(stoppedRow?.stopped)}; they agree`,
     );
 
-    // An in-flight turn belongs to the stream and never to history (§3, §11).
+    // An in-flight turn belongs to the stream and never to history.
     const inflight = await post(
       host,
       `/api/harness/${a.harnessId}/chat`,
@@ -1339,7 +1350,7 @@ const run = async () => {
       `mid-run history returns ${String(duringRows.length)} settled rows while the stream is mid turn (delta of ${String(inflightDelta.frame.text.length)} chars in flight)`,
     );
 
-    // --- Brief C10: the page the reducer writes into. Additive leg ---
+    // --- the page the reducer writes into ---
     const app = await get(host, "/", T.http);
     const mountAttrs = PAGE_MOUNT_IDS.map((id) => `id="${id}"`);
     check(
@@ -1350,7 +1361,7 @@ const run = async () => {
       `GET / -> ${String(app.status)}, ${PALETTE_MARKER} present; every reducer mount id present (${PAGE_MOUNT_IDS.join(", ")})`,
     );
 
-    // --- §11.6: steer mid-run, with the deltas continuing into the next turn ---
+    // --- steer mid-run, with the deltas continuing into the next turn ---
     const deltasBefore = framesOf(streamA, "delta").length;
     const steered = await post(
       host,
@@ -1369,7 +1380,7 @@ const run = async () => {
       "the next turn_start",
       (frame, at) => frame.type === "turn_start" && at > inflightStart.at,
     );
-    // Brief C11 leg 3: pi delivers a queued steer inside the turn that follows the
+    // pi delivers a queued steer inside the turn that follows the
     // in-flight turn's turn_end (pi-agent-core agent-loop.js:191,118,122), so its
     // `user` frame lands in the open turn, after a delta and before that turn's close.
     const steerUser = await waitForFrame(
@@ -1428,7 +1439,7 @@ const run = async () => {
 
   const [streamB, legA] = await Promise.all([keepaliveLeg(), chatLeg()]);
 
-  // --- §11.7: abort a long run; the harness goes idle and takes the next prompt ---
+  // --- abort a long run; the harness goes idle and takes the next prompt ---
   const longRun = await post(
     host,
     `/api/harness/${a.harnessId}/chat`,
@@ -1481,7 +1492,7 @@ const run = async () => {
     `POST abort answered ${JSON.stringify(aborted.json)}; state idle true; discovery idle true; the next prompt opened a turn`,
   );
 
-  // --- §11.8: the fixture opens ctx.ui.select; blocked, then cleared ---
+  // --- the fixture opens ctx.ui.select; blocked, then cleared ---
   const askId = rpcFire(b, { type: "prompt", message: ASK_COMMAND });
   const dialog = await waitFor("the fixture's ctx.ui.select request", T.blocked, () => {
     const request = b.uiRequests.find((candidate) => candidate.method === "select");
@@ -1518,7 +1529,7 @@ const run = async () => {
     `extension_ui_request select ${JSON.stringify(dialog.options)} answered ${JSON.stringify(answered)}; blocked ${JSON.stringify(blockedHarness?.blocked)} then cleared; rpc response ${JSON.stringify(handled)}`,
   );
 
-  // --- §11.9: kill one harness; discovery drops it and the other keeps streaming ---
+  // --- kill one harness; discovery drops it and the other keeps streaming ---
   const framesOnA = legA.streamA.frames.length;
   const bPid = b.proc.pid;
   const killAt = Date.now();
@@ -1550,7 +1561,7 @@ const run = async () => {
   c.harnessId = cHarness.id;
   ok("10-third-harness-bridged", `id ${cHarness.id}`);
 
-  // --- §11.10: kill one harness; that harness's open stream closes ---
+  // --- kill one harness; that harness's open stream closes ---
   const killedStream = legA.streamA;
   const aPid = a.proc.pid;
   a.proc.kill("SIGKILL");
@@ -1570,7 +1581,7 @@ const run = async () => {
     `pid ${String(aPid)} killed; stream on ${killedStream.id} reported done; harness absent from discovery`,
   );
 
-  // --- §11.11: the hub pushes the per-harness client count to the bridge ---
+  // --- the hub pushes the per-harness client count to the bridge ---
   const zeroBefore = await waitFor("health reporting zero clients", T.clients, () => {
     const health = live.health;
     return health === null ? false : health.clients === 0;
@@ -1602,7 +1613,7 @@ const run = async () => {
     `hub clients 1 then 0; bridge footer ${JSON.stringify(lastStatus(c))}`,
   );
 
-  // --- §11.12: kill the api-hub; a bridge respawns it and re-registers ---
+  // --- kill the api-hub; a bridge respawns it and re-registers ---
   const notifiedBefore = c.notifies.length;
   const listeningBefore = logLines("run").filter((line) =>
     line.startsWith("api-hub listening on "),
@@ -1632,7 +1643,7 @@ const run = async () => {
     `hub pid ${String(hubPid)} killed; the log gained exactly one listening line; ${reRegistered.id} is published again; ${String(c.notifies.slice(notifiedBefore).length)} toasts from the surviving bridge, ${String(errorToasts.length)} of them errors`,
   );
 
-  // --- §11.13: stop every bridge; the hub exits on its grace window ---
+  // --- stop every bridge; the hub exits on its grace window ---
   const cPid = c.proc.pid;
   c.proc.kill("SIGKILL");
   const bridgesGone = await waitFor(
@@ -1640,16 +1651,21 @@ const run = async () => {
     T.kill,
     () => live.health === null || live.health.bridges === 0,
   );
+  const bridgesGoneAt = Date.now();
   const hubExited = await waitForAsync("the hub to exit on its grace window", T.grace, () =>
     portStateOf(host),
   );
+  const graceDelay = Date.now() - bridgesGoneAt;
   check(
     "13-grace-exit-at-zero-bridges",
-    bridgesGone !== undefined && hubExited === "free",
-    `pid ${String(cPid)} killed; no bridges left; the scratch port is bindable again, so the hub is gone`,
+    bridgesGone !== undefined &&
+      hubExited === "free" &&
+      graceDelay >= 0 &&
+      graceDelay <= GRACE_MS + GRACE_SLACK_MS,
+    `pid ${String(cPid)} killed; no bridges left; the scratch port is bindable again ${String(graceDelay)}ms after the last bridge went, inside the ${String(GRACE_MS)}ms grace window (+${String(GRACE_SLACK_MS)}ms slack)`,
   );
 
-  // --- §11.14: the port is occupied with no bridges alive; the reason reaches the log ---
+  // --- the port is occupied with no bridges alive; the reason reaches the log ---
   const holder = createServer();
   // The driver's own discovery poller keeps asking this port for the whole run, and
   // from leg 13 on nothing but this holder answers. `net.Server#close` reports only
@@ -1680,14 +1696,14 @@ const run = async () => {
     `exit code ${String(rivalExit.code)}; log line ${JSON.stringify(refusal)}`,
   );
   // Every wait here is bounded, this one included: a holder that never answers its
-  // close is a hang, and a hang is the failure this driver must never have (§11).
+  // close is a hang, and a hang is the failure this driver must never have.
   const released = await Promise.race([
     new Promise((resolve) => holder.close(() => resolve("released"))),
     sleep(8_000).then(() => "close-never-answered"),
   ]);
   if (released !== "released") failLoudly(`the port holder would not close (${released})`);
 
-  // --- §11.15: a wedged harness answers a forwarded request as 504 timeout ---
+  // --- a wedged harness answers a forwarded request as 504 timeout ---
   startHub("final", host);
   const wedgedListening = await waitFor("the last hub logging that it listens", T.hubStart, () => {
     const line = logLines("final").find((candidate) =>
@@ -1741,14 +1757,14 @@ const run = async () => {
     `SIGCONT on pid ${String(dPid)}; GET history -> ${String(recovered.status)}`,
   );
 
-  // --- §11.16 (brief C9): the Origin guard folds host case, with a NAME in play ---
+  // --- the Origin guard folds host case, with a NAME in play ---
   // Every other leg advertises an IPv4 and sends an Origin naming an IPv4, and an
   // IPv4 literal has no case, so the hub's hostname comparison is invisible to them.
   // This hub advertises a mixed-case name — the shape `os.hostname()` produces — and
   // its harness is published by a raw `register` line on its own scratch socket: no
   // `pi`, no bridge, so nothing here can hand a chat to a harness. Every body is
   // `{ message: 7 }`, which dies at the `message` guard, so a guard *pass* is
-  // observable as that 400 and a guard failure as the origin 400 (§7).
+  // observable as that 400 and a guard failure as the origin 400.
   check(
     "16-origin-scratch-port-is-not-the-default",
     ORIGIN_PORT !== DEFAULT_PORT && ORIGIN_PORT !== PORT,
@@ -1841,8 +1857,8 @@ const run = async () => {
   // grace exit is armed by it, and the driver kills the hub itself in cleanup.
   fakeBridge.destroy();
 
-  // --- Brief C11 leg 4: the protocol gate ---
-  // A hub of C11's accepts `"2"` and nothing else. The refusal is proved on its own
+  // --- the protocol gate ---
+  // The hub accepts `"2"` and nothing else. The refusal is proved on its own
   // scratch hub: refused register logged, socket gone, harness absent from discovery,
   // while a `"2"` bridge on the very same hub is published.
   await waitForAsync("the protocol scratch port to be free", T.refusal, () =>
@@ -1913,7 +1929,7 @@ const tail = (list, n = 40) =>
 /**
  * What a failed run reported: every hub log tail and, for every bridged child,
  * its desk toasts, its stderr tail, its last footer and its RPC line census. A
- * failure that prints nothing is a failure nobody can read (§11: fail loudly).
+ * failure that prints nothing is a failure nobody can read.
  */
 const dumpDiagnostics = () => {
   for (const { base, label } of report.hubs) {
@@ -1944,7 +1960,7 @@ const dumpDiagnostics = () => {
 /**
  * The gate. `run` asserts, `main` tears down: every process this script started is
  * killed on every exit path, including a thrown assertion, and the scratch tree is
- * emptied when the run passed. Nothing this run created survives it (§11, brief C5).
+ * emptied when the run passed. Nothing this run created survives it.
  * Both outcomes end this process by name — `exit 1` on a failure, `exit 0` on the
  * PASS line — so the driver never sits on an open handle waiting to be killed.
  */
@@ -2017,7 +2033,7 @@ main().catch((error) => {
   process.exit(1);
 });
 
-// A `timeout` kill is an exit path too (§11): a SIGTERM landing mid-run tears the
+// A `timeout` kill is an exit path too : a SIGTERM landing mid-run tears the
 // tree down here, so a run that ran out of wall clock never leaves a child alive.
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {

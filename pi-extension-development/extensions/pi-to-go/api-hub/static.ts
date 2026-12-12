@@ -1,6 +1,6 @@
 /**
- * The api-hub's static handler: `GET /` and `GET /web/*` (pi-to-go.md §3 Static
- * serving, §5, §7).
+ * The api-hub's static handler: `GET /` and `GET /web/*` (
+ * serving).
  *
  * `/` serves `web/index.html` with `no-store`; `/web/*` serves files under
  * `WEB_ROOT` behind the path guard — `decodeURIComponent`, reject `%00`,
@@ -9,24 +9,24 @@
  * missing path and a directory are all plain-text 404s: there is no directory
  * listing anywhere in this handler.
  *
- * `WEB_ROOT` is fixed next to the extension and is not configurable (§3): it is
+ * `WEB_ROOT` is fixed next to the extension and is not configurable : it is
  * derived from `config.ts`'s hub entry path plus `node:path` — `api-hub/index.ts`
  * sits in `api-hub/`, so its parent's `web/` is the served root. `node:url` is
  * not used here; the entry path is already a filesystem path.
  *
  * File reads and stats arrive as the injected `readFile`/`statFile` seams, so
- * the guard is testable with no filesystem (§11). No pi import, no `enum`, every
- * relative import carries `.ts` (§8 rules 1, 7, 8).
+ * the guard is testable with no filesystem . No pi import, no `enum`, every
+ * relative import carries `.ts`.
  */
 
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { hubEntryPath } from "../config.ts";
 import type { HubResponse, ReadFile, StatFile } from "./deps.ts";
 
-/** The served root: `<extension>/web`, fixed and not configurable (§3). */
+/** The served root: `<extension>/web`, fixed and not configurable. */
 export const WEB_ROOT: string = join(dirname(hubEntryPath()), "..", "web");
 
-/** Extension -> Content-Type. Unknown extensions are octet-stream (§3). */
+/** Extension -> Content-Type. Unknown extensions are octet-stream. */
 export const MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -40,7 +40,7 @@ export const MIME_TYPES: Readonly<Record<string, string>> = {
   ".map": "application/json; charset=utf-8",
 };
 
-/** The one cache rule `/` carries: a page that must never be stale (§3). */
+/** The one cache rule `/` carries: a page that must never be stale. */
 export const NO_STORE = "no-store";
 
 /** Prefix every served file lives behind; `/webfoo/x.js` is not under it. */
@@ -136,7 +136,7 @@ export function createStaticHandler(options: StaticHandlerOptions): StaticHandle
     }
     const target = resolve(webRoot, rel);
     if (target !== webRoot && !target.startsWith(webRoot + sep)) {
-      // Traversal guard: the resolved path must stay inside WEB_ROOT (§3).
+      // Traversal guard: the resolved path must stay inside WEB_ROOT.
       notFound(res);
       return;
     }

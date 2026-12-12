@@ -105,14 +105,14 @@ const turn: Turn = {
  * A bridge `user` line with fields the hub cannot accept, built the way a parsed
  * JSONL line arrives: arbitrary JSON handed over as the line type the hub reads.
  * SAFETY: the cast is the spec-side seam for "the wire can carry anything"; the
- * validator's whole job is what to do with it (§8 rule 3, C11).
+ * validator's whole job is what to do with it.
  */
 const malformedUserLine = (over: Record<string, unknown>): UserFrame | null =>
   userFrameOf({ type: "user", at: 40, text: "t", origin: "bridge", ...over } as UserMessage);
 
-test("protocol tag is the string §10 specifies", () => {
+test("protocol tag is the string  specifies", () => {
   // C11: the frame set changed — the `user` frame and `turn_end.stopped` — so the
-  // tag every endpoint reports moves with it (§2, §10).
+  // tag every endpoint reports moves with it.
   assert.equal(PROTOCOL, "2");
 });
 
@@ -127,7 +127,7 @@ test("the user frame's origin union is exactly bridge and local (C11 ruling 2)",
   assert.equal(isUserOrigin(7), false);
 });
 
-test("harness carries the §3 fields with nullable model and thinking", () => {
+test("harness carries the  fields with nullable model and thinking", () => {
   assert.deepEqual(Object.keys(harness).toSorted(), [
     "blocked",
     "cwd",
@@ -211,7 +211,7 @@ test("turn_end carries stopped with the four-way outcome (C11 ruling 3)", () => 
   assert.deepEqual(stopped, ["stop", "aborted", "error", null]);
 });
 
-test("userFrameOf validates the fields a hub forwards (§8 rule 3, C11)", () => {
+test("userFrameOf validates the fields a hub forwards ", () => {
   const bridgeLine: UserMessage = {
     type: "user",
     at: 40,
@@ -246,7 +246,7 @@ test("state frame payload is the harness object, delta carries cumulative text",
   assert.equal(delta.text, "whole text so far");
 });
 
-test("bridge->hub lines all carry a type and the union tags match §3", () => {
+test("bridge->hub lines all carry a type and the union tags match ", () => {
   const replyOk: ReplyOk = {
     type: "reply",
     reqId: "r1",
@@ -362,7 +362,7 @@ test("chat body type is optional: absence defaults to auto, presence validates",
   );
 });
 
-test("request and reply bodies use the §3 shapes", () => {
+test("request and reply bodies use the  shapes", () => {
   const body: ChatRequestBody = { type: "auto", message: "hello" };
   const ok: CommandResult = { ok: true };
   const failed: CommandResult = { ok: false, code: "not_found", error: "no such harness" };
@@ -385,7 +385,7 @@ test("request and reply bodies use the §3 shapes", () => {
   assert.equal(health.bridges, 2);
 });
 
-test("error codes are exactly the five §3 codes", () => {
+test("error codes are exactly the five  codes", () => {
   const codes: ErrorCode[] = ["not_found", "invalid_command", "busy", "bridge_error", "timeout"];
   assert.deepEqual(codes, ["not_found", "invalid_command", "busy", "bridge_error", "timeout"]);
   assert.equal(new Set(codes).size, 5);

@@ -3,12 +3,12 @@
  * hub-supplied addresses, the outbound queue cap with drop-oldest and its counter
  * in every `state` line, the `kind` -> `deliverAs` mapping, abort, history,
  * reconnect on the retry tick, and shutdown that never kills the api-hub
- * (§3 The bridge channel, §4 Delivery semantics, §6, §11).
+ *.
  *
  * The socket, clock, timer, spawn and log seams all come from `deps.ts`, pi and
  * ctx arrive as injected handles, and session entries arrive as an injected
  * array, so every behaviour is asserted with no socket, no process, no disk and
- * no wall-clock wait (§11).
+ * no wall-clock wait.
  */
 
 import { strict as assert } from "node:assert";
@@ -39,7 +39,7 @@ const usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-/** Config resolved from injected inputs, with scratch overrides (§10). */
+/** Config resolved from injected inputs, with scratch overrides. */
 const config = (overrides: Partial<PiToGoConfig> = {}): PiToGoConfig => ({
   ...resolveConfig({
     env: { PI_TO_GO_PORT: "4700", PI_TO_GO_ADVERTISE_HOST: "desk.local" },
@@ -63,7 +63,7 @@ const firstHarness: Harness = {
   blocked: false,
 };
 
-/** A `type: "message"` assistant entry, the kind history reads (§6 step 1). */
+/** A `type: "message"` assistant entry, the kind history reads. */
 const assistantEntry = (id: string): SessionEntry => ({
   type: "message",
   id,
@@ -81,7 +81,7 @@ const assistantEntry = (id: string): SessionEntry => ({
   },
 });
 
-/** One bridge->hub line, parsed back off the socket (§3 JSONL). */
+/** One bridge->hub line, parsed back off the socket. */
 interface WrittenLine {
   type?: string;
   id?: string;
@@ -107,22 +107,22 @@ interface WrittenLine {
 interface FakeSocket {
   socket: BridgeSocket;
   writes: string[];
-  /** Times `attach` bound the seam's `drain` listener (§5). */
+  /** Times `attach` bound the seam's `drain` listener. */
   drainBindings: number;
   fireConnect(): void;
   fireData(chunk: Buffer): void;
   fireClose(): void;
   fireError(): void;
-  /** The socket's buffer emptied: `write` accepts `accepts` lines again (§5). */
+  /** The socket's buffer emptied: `write` accepts `accepts` lines again. */
   fireDrain(): void;
-  /** Open a stalled window: every `write` answers `false` until the next `fireDrain` (§5). */
+  /** Open a stalled window: every `write` answers `false` until the next `fireDrain`. */
   stall(): void;
 }
 
 /**
  * A socket seam that answers `write` with the socket's own verdict: the first
  * `accepts` writes answer `true` and every write after them answers `false`, the
- * way `net.Socket#write` does past the high-water mark (§5). `fireDrain()` empties
+ * way `net.Socket#write` does past the high-water mark . `fireDrain` empties
  * the buffer, so the next `accepts` writes answer `true` again.
  */
 const fakeSocket = (accepts = Number.POSITIVE_INFINITY): FakeSocket => {
@@ -267,7 +267,7 @@ const recordDeps = (h5: Harness5, accepts = Number.POSITIVE_INFINITY): void => {
   };
 };
 
-/** A bridge over recording seams, connected on demand (§11). */
+/** A bridge over recording seams, connected on demand. */
 const setup = (
   overrides: Partial<PiToGoConfig> = {},
   entries: () => readonly SessionEntry[] = () => [],
@@ -319,7 +319,7 @@ const written = (h5: Harness5, connection = 0): WrittenLine[] => {
  * Raw chunks on one connection. `writeLine` writes only on a live socket —
  * `connected` is set by the socket's `connect` listener — so every spec that
  * asserts an outbound line fires `fireConnect()` first, and a spec that asserts
- * queuing deliberately does not (§3, bridge.ts writeLine).
+ * queuing deliberately does not.
  */
 const rawWrites = (h5: Harness5, connection = 0): string[] => h5.sockets[connection]?.writes ?? [];
 
@@ -330,7 +330,7 @@ const feedLine = (bridge: Bridge, line: Record<string, unknown>): void => {
 const replies = (h5: Harness5, connection = 0): WrittenLine[] =>
   written(h5, connection).filter((line) => line.type === "reply");
 
-test("connect opens the configured socket and register carries the first harness (§3, §6)", () => {
+test("connect opens the configured socket and register carries the first harness ", () => {
   const { bridge, h5 } = setup();
   assert.deepEqual(h5.connects, [], "construction touches no socket");
   bridge.connect();
@@ -349,7 +349,7 @@ test("connect opens the configured socket and register carries the first harness
   });
 });
 
-test("welcome addresses beat every local config guess (§3)", () => {
+test("welcome addresses beat every local config guess ", () => {
   const { bridge } = setup();
   bridge.connect();
   const before: BridgeAddresses | null = bridge.addresses;
@@ -369,7 +369,7 @@ test("welcome addresses beat every local config guess (§3)", () => {
   assert.notEqual(addresses?.url, `http://${LOCAL_GUESS_HOST}:4700`);
 });
 
-test("clients lines carry the per-harness count the hub pushed (§6)", () => {
+test("clients lines carry the per-harness count the hub pushed ", () => {
   const { bridge } = setup();
   bridge.connect();
   assert.equal(bridge.clients, 0);
@@ -379,7 +379,7 @@ test("clients lines carry the per-harness count the hub pushed (§6)", () => {
   assert.equal(bridge.clients, 0);
 });
 
-test("chat kind maps to deliverAs: auto steer, steer steer, followUp followUp (§4)", () => {
+test("chat kind maps to deliverAs: auto steer, steer steer, followUp followUp ", () => {
   assert.equal(deliverAsFor("auto"), "steer");
   assert.equal(deliverAsFor("steer"), "steer");
   assert.equal(deliverAsFor("followUp"), "followUp");
@@ -397,7 +397,7 @@ test("chat kind maps to deliverAs: auto steer, steer steer, followUp followUp (�
   ]);
 });
 
-test("every accepted chat answers ok true: a handoff, never a delivery report (§4)", () => {
+test("every accepted chat answers ok true: a handoff, never a delivery report ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -405,11 +405,11 @@ test("every accepted chat answers ok true: a handoff, never a delivery report (�
   assert.deepEqual(replies(h5), [{ type: "reply", reqId: "r7", ok: true, data: { ok: true } }]);
 });
 
-test("chat behind a blocked dialog is delivered as steer and answers the same handoff (§4)", () => {
+test("chat behind a blocked dialog is delivered as steer and answers the same handoff ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
-  // The chat path never inspects `blocked`: §4 queues it as steer and the reply
+  // The chat path never inspects `blocked`: queues it as steer and the reply
   // is the same handoff, so a blocked harness is not a refusal path.
   feedLine(bridge, {
     type: "chat",
@@ -421,7 +421,7 @@ test("chat behind a blocked dialog is delivered as steer and answers the same ha
   assert.deepEqual(replies(h5), [{ type: "reply", reqId: "r8", ok: true, data: { ok: true } }]);
 });
 
-test("a bridge that cannot serve answers reqId ok false with a plain string (§3, C2.1)", () => {
+test("a bridge that cannot serve answers reqId ok false with a plain string ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -437,7 +437,7 @@ test("a bridge that cannot serve answers reqId ok false with a plain string (§3
   assert.equal(h5.sent.length, 0, "nothing was handed to pi");
 });
 
-test("a refused handoff is reported as an explicit refusal with the pi text (§3)", () => {
+test("a refused handoff is reported as an explicit refusal with the pi text ", () => {
   const failing: PiChatHandle = {
     sendUserMessage: () => {
       throw new Error("no model selected");
@@ -459,7 +459,7 @@ test("a refused handoff is reported as an explicit refusal with the pi text (§3
   assert.equal(replies(h5).length, 1, "the refusal is the answer, not an extra frame");
 });
 
-test("abort calls ctx.abort and answers ok true, echoing the reqId (§3, §6)", () => {
+test("abort calls ctx.abort and answers ok true, echoing the reqId ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -468,7 +468,7 @@ test("abort calls ctx.abort and answers ok true, echoing the reqId (§3, §6)", 
   assert.deepEqual(replies(h5), [{ type: "reply", reqId: "r11", ok: true, data: { ok: true } }]);
 });
 
-test("every reply echoes the reqId the hub forwarded, on the answering connection (§3, C2.2)", () => {
+test("every reply echoes the reqId the hub forwarded, on the answering connection ", () => {
   const { bridge, h5 } = setup({}, () => [assistantEntry("a1")]);
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -482,7 +482,7 @@ test("every reply echoes the reqId the hub forwarded, on the answering connectio
   assert.equal(h5.sockets.length, 1, "all three answers go out on the connection they arrived on");
 });
 
-test("history answers with a turns array built from the injected entries (§3, §6)", () => {
+test("history answers with a turns array built from the injected entries ", () => {
   const { bridge, h5 } = setup({}, () => [assistantEntry("a1"), assistantEntry("a2")]);
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -501,7 +501,7 @@ test("history answers with a turns array built from the injected entries (§3, �
   );
 });
 
-test("history caps at historyTurns, newest last (§6 step 5)", () => {
+test("history caps at historyTurns, newest last ", () => {
   const { bridge, h5 } = setup({ historyTurns: 1 }, () => [
     assistantEntry("a1"),
     assistantEntry("a2"),
@@ -519,7 +519,7 @@ test("history caps at historyTurns, newest last (§6 step 5)", () => {
   );
 });
 
-test("a failed history read is an explicit refusal with a plain string, never a missing turns array (§3)", () => {
+test("a failed history read is an explicit refusal with a plain string, never a missing turns array ", () => {
   const { bridge, h5 } = setup({}, () => {
     throw new Error("session file is gone");
   });
@@ -537,7 +537,7 @@ test("a failed history read is an explicit refusal with a plain string, never a 
   );
 });
 
-test("the outbound queue caps at sseQueueFrames and drops the oldest frames (§3, §5)", () => {
+test("the outbound queue caps at sseQueueFrames and drops the oldest frames ", () => {
   const { bridge, h5 } = setup({ sseQueueFrames: 3 });
   bridge.connect();
   for (let index = 2; index < 7; index += 1) {
@@ -559,7 +559,7 @@ test("the outbound queue caps at sseQueueFrames and drops the oldest frames (§3
   assert.equal(bridge.queued, 0, "the queue drained on connect");
 });
 
-test("the drop counter rides every state line (§3)", () => {
+test("the drop counter rides every state line ", () => {
   const { bridge, h5 } = setup({ sseQueueFrames: 2 });
   bridge.connect();
   bridge.sendFrame({ type: "delta", at: 1, text: "one" });
@@ -588,7 +588,7 @@ test("the drop counter rides every state line (§3)", () => {
 
 /**
  * Backpressure on the connected path: `write` answers `false` past the socket's
- * high-water mark and the `drain` listener says when writing may resume (§5).
+ * high-water mark and the `drain` listener says when writing may resume.
  */
 const stalledBridge = (
   accepts: number,
@@ -601,7 +601,7 @@ const writtenAts = (h5: Harness5, connection = 0): number[] =>
     .filter((line) => line.type === "delta")
     .map((line) => line.at ?? -1);
 
-test("a stalled socket is written to until it answers false, and nothing after that (§5)", () => {
+test("a stalled socket is written to until it answers false, and nothing after that ", () => {
   const { bridge, h5 } = stalledBridge(3, { sseQueueFrames: 10 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -618,7 +618,7 @@ test("a stalled socket is written to until it answers false, and nothing after t
   assert.equal(h5.sockets[0]?.drainBindings, 1, "attach binds the drain listener");
 });
 
-test("overflow while the socket is stalled drops oldest and counts them (§3, §5)", () => {
+test("overflow while the socket is stalled drops oldest and counts them ", () => {
   const { bridge, h5 } = stalledBridge(2, { sseQueueFrames: 3 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -637,7 +637,7 @@ test("overflow while the socket is stalled drops oldest and counts them (§3, §
   assert.equal(bridge.queued, 0, "the queue drains once the socket accepts again");
 });
 
-test("the drain listener resumes the queue in order to empty, and writes resume (§5)", () => {
+test("the drain listener resumes the queue in order to empty, and writes resume ", () => {
   const { bridge, h5 } = stalledBridge(2, { sseQueueFrames: 10 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -660,20 +660,20 @@ test("the drain listener resumes the queue in order to empty, and writes resume 
   assert.equal(bridge.queued, 0);
 });
 
-test("a register the socket refuses goes back to the front of the queue, ahead of every later line (§3, §5)", () => {
+test("a register the socket refuses goes back to the front of the queue, ahead of every later line ", () => {
   const { bridge, h5 } = setup({ sseQueueFrames: 10 });
   bridge.connect();
   // The socket is already past its high-water mark when `connect` lands, so the
-  // register write is the refused one (§5).
+  // register write is the refused one.
   h5.sockets[0]?.stall();
   h5.sockets[0]?.fireConnect();
   assert.equal(
     bridge.registered,
     false,
-    "the refused write delivered no register: registered reflects delivery, not intent (§3)",
+    "the refused write delivered no register: registered reflects delivery, not intent ",
   );
   assert.equal(rawWrites(h5).length, 1, "the refused register is the socket's one write");
-  assert.equal(bridge.queued, 1, "the refused register re-queues at the front of the queue (§3)");
+  assert.equal(bridge.queued, 1, "the refused register re-queues at the front of the queue ");
   bridge.sendFrame({ type: "delta", at: 1, text: "one" });
   bridge.sendFrame({ type: "delta", at: 2, text: "two" });
   assert.equal(bridge.queued, 3, "register stays ahead of the two frames that followed it");
@@ -684,10 +684,10 @@ test("a register the socket refuses goes back to the front of the queue, ahead o
     "the hub is handed register again before any other line on the connection",
   );
   assert.equal(bridge.queued, 0, "the backlog goes out behind it once the socket accepts");
-  assert.equal(bridge.registered, true, "the accepted resume delivered the register (§3)");
+  assert.equal(bridge.registered, true, "the accepted resume delivered the register ");
 });
 
-test("a reconnect behind a stalled backlog re-registers ahead of it on the new socket (§3, §6)", () => {
+test("a reconnect behind a stalled backlog re-registers ahead of it on the new socket ", () => {
   const { bridge, h5 } = setup({ sseQueueFrames: 10, retryMs: 2000 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -703,18 +703,14 @@ test("a reconnect behind a stalled backlog re-registers ahead of it on the new s
   assert.equal(
     bridge.registered,
     false,
-    "the refused re-register is not delivered on the new connection yet (§3)",
+    "the refused re-register is not delivered on the new connection yet ",
   );
   assert.equal(
     rawWrites(h5, 1).length,
     1,
     "the refused re-register is the new socket's only write",
   );
-  assert.equal(
-    bridge.queued,
-    2,
-    "the re-register heads the queue with the old backlog behind it (§3)",
-  );
+  assert.equal(bridge.queued, 2, "the re-register heads the queue with the old backlog behind it ");
   h5.sockets[1]?.fireDrain();
   assert.deepEqual(
     written(h5, 1).map((line) => line.type),
@@ -722,10 +718,10 @@ test("a reconnect behind a stalled backlog re-registers ahead of it on the new s
     "on the new connection the hub sees register before the backlog it inherited",
   );
   assert.equal(bridge.queued, 0);
-  assert.equal(bridge.registered, true, "the accepted resume delivers the re-register (§3)");
+  assert.equal(bridge.registered, true, "the accepted resume delivers the re-register ");
 });
 
-test("a state frame carries the live harness read and the drop count (§3, §6)", () => {
+test("a state frame carries the live harness read and the drop count ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -747,7 +743,7 @@ test("a state frame carries the live harness read and the drop count (§3, §6)"
   assert.equal(state?.drops, 0);
 });
 
-test("stream frames become bridge lines, and keepalive never goes out (§3)", () => {
+test("stream frames become bridge lines, and keepalive never goes out ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -763,7 +759,7 @@ test("stream frames become bridge lines, and keepalive never goes out (§3)", ()
   assert.equal(written(h5)[4]?.stopped, "aborted", "turn_end carries stopped on the wire (C11)");
 });
 
-test("a user frame becomes a user line with its text, origin and reqId (§3, C11)", () => {
+test("a user frame becomes a user line with its text, origin and reqId ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -794,7 +790,7 @@ test("an accepted chat notes the injection with the reqId the hub forwarded (C11
   );
 });
 
-test("a chat the bridge cannot hand off notes no injection (§4, C11)", () => {
+test("a chat the bridge cannot hand off notes no injection ", () => {
   const refusing: PiChatHandle = {
     sendUserMessage: () => {
       throw new Error("no model selected");
@@ -805,10 +801,10 @@ test("a chat the bridge cannot hand off notes no injection (§4, C11)", () => {
   h5.sockets[0]?.fireConnect();
   feedLine(bridge, { type: "chat", reqId: "r10", kind: "auto", message: "refused text" });
   assert.deepEqual(h5.injections, [], "nothing was handed to pi, so nothing is outstanding");
-  assert.equal(replies(h5)[0]?.ok, false, "the refusal is the C2.1 answer, unchanged (§3)");
+  assert.equal(replies(h5)[0]?.ok, false, "the refusal is the C2.1 answer, unchanged ");
 });
 
-test("a bridge socket close reconnects on the retry tick and re-registers (§2, §6)", () => {
+test("a bridge socket close reconnects on the retry tick and re-registers ", () => {
   const { bridge, h5 } = setup({ retryMs: 2000 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -828,7 +824,7 @@ test("a bridge socket close reconnects on the retry tick and re-registers (§2, 
   assert.deepEqual(written(h5, 1)[0]?.type, "register");
 });
 
-test("a socket error reconnects on the same retry tick, once (§2)", () => {
+test("a socket error reconnects on the same retry tick, once ", () => {
   const { bridge, h5 } = setup({ retryMs: 2000 });
   bridge.connect();
   h5.sockets[0]?.fireError();
@@ -838,7 +834,7 @@ test("a socket error reconnects on the same retry tick, once (§2)", () => {
   assert.equal(h5.connects.length, 2);
 });
 
-test("a reconnect destroys the socket it replaces before dialing a new one (§2, §6)", () => {
+test("a reconnect destroys the socket it replaces before dialing a new one ", () => {
   const { bridge, h5 } = setup({ retryMs: 2000 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -853,13 +849,13 @@ test("a reconnect destroys the socket it replaces before dialing a new one (§2,
   assert.deepEqual(
     rawWrites(h5).filter((chunk) => chunk === "destroy"),
     ["destroy"],
-    "the socket it replaces is destroyed on the new dial (§2)",
+    "the socket it replaces is destroyed on the new dial ",
   );
   h5.sockets[1]?.fireConnect();
   assert.equal(bridge.registered, true, "the new connection re-registers");
 });
 
-test("a stale socket's close and error never mark a live connection disconnected, arm a retry, or dial a third socket (§2, §6)", () => {
+test("a stale socket's close and error never mark a live connection disconnected, arm a retry, or dial a third socket ", () => {
   const { bridge, h5 } = setup({ retryMs: 2000 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -897,7 +893,7 @@ test("a stale socket's close and error never mark a live connection disconnected
   );
 });
 
-test("session_shutdown closes the connection, cancels the retry, and kills nothing (§2, §6)", () => {
+test("session_shutdown closes the connection, cancels the retry, and kills nothing ", () => {
   const { bridge, h5 } = setup({ retryMs: 2000 });
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -912,7 +908,7 @@ test("session_shutdown closes the connection, cancels the retry, and kills nothi
   assert.equal(bridge.registered, false);
 });
 
-test("a malformed line is ignored and never answered (§8 rule 3)", () => {
+test("a malformed line is ignored and never answered ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   bridge.feed("not json\n");
@@ -921,7 +917,7 @@ test("a malformed line is ignored and never answered (§8 rule 3)", () => {
   assert.deepEqual(rawWrites(h5), [], "no reply, no crash");
 });
 
-test("received lines are cut from partial chunks at the newline boundary (§3)", () => {
+test("received lines are cut from partial chunks at the newline boundary ", () => {
   const { bridge, h5 } = setup();
   bridge.connect();
   h5.sockets[0]?.fireConnect();
@@ -931,7 +927,7 @@ test("received lines are cut from partial chunks at the newline boundary (§3)",
   assert.equal(bridge.clients, 5);
 });
 
-test("the chat seam is bound to pi's own API type (§8 rules 1 and 2)", () => {
+test("the chat seam is bound to pi's own API type ", () => {
   const conformance: (api: ExtensionAPI) => PiChatHandle = chatHandleFromApi;
   assert.equal(typeof conformance, "function");
 });

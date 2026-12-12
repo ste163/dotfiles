@@ -1,14 +1,14 @@
 /**
- * Events: the §3 pi event -> frame mapping row by row, delta coalescing at
+ * Events: the pi event -> frame mapping row by row, delta coalescing at
  * `batchMs` and verbatim at `0`, the flush ordering before control frames, the
  * cumulative recomputation from `assistantMessageEvent.partial`, and the
- * turn-closing fallback (§3 rules 1-3, §11).
+ * turn-closing fallback.
  *
- * Events are literals typed by pi's own event unions (§8 rule 4) — the in-flight
+ * Events are literals typed by pi's own event unions — the in-flight
  * assistant message is typed from `assistantMessageEvent.partial` itself, so the
  * fixtures cannot drift from pi's shape. The clock, timer, frame sink and harness
  * read are injected, so the whole table is asserted with no pi runtime and no
- * wall-clock wait (§11).
+ * wall-clock wait.
  */
 
 import { strict as assert } from "node:assert";
@@ -52,7 +52,7 @@ const usage = {
 
 const text = (value: string): StreamMessage["content"][number] => ({ type: "text", text: value });
 
-/** An assistant message whose content blocks are given verbatim (§3 delta rule). */
+/** An assistant message whose content blocks are given verbatim. */
 const streamMessage = (content: StreamMessage["content"]): StreamMessage => ({
   role: "assistant",
   content,
@@ -64,7 +64,7 @@ const streamMessage = (content: StreamMessage["content"]): StreamMessage => ({
   timestamp: 1_700_000_000_000,
 });
 
-/** A `text_delta` update whose partial carries the cumulative text so far (§3). */
+/** A `text_delta` update whose partial carries the cumulative text so far. */
 const update = (chunks: string[], chunk: string): MessageUpdateEvent => {
   const partial = streamMessage(chunks.map((value) => text(value)));
   return {
@@ -192,19 +192,19 @@ const turnEnd = (
   outcome: "completed",
 });
 
-/** pi's `message_start` for a user message: pi's own delivery point (§3, C11). */
+/** pi's `message_start` for a user message: pi's own delivery point. */
 const userStart = (content: string | { type: "text"; text: string }[]): MessageStartEvent => ({
   type: "message_start",
   message: { role: "user", content, timestamp: 1_700_000_000_000 },
 });
 
-/** pi's `message_start` for an assistant message: the row emits no frame (§3). */
+/** pi's `message_start` for an assistant message: the row emits no frame. */
 const assistantStart = (): MessageStartEvent => ({
   type: "message_start",
   message: streamMessage([text("streaming")]),
 });
 
-/** pi's `message_start` for a tool result: the row emits no frame (§3). */
+/** pi's `message_start` for a tool result: the row emits no frame. */
 const toolResultStart = (): MessageStartEvent => ({
   type: "message_start",
   message: {
@@ -217,7 +217,7 @@ const toolResultStart = (): MessageStartEvent => ({
   },
 });
 
-test("session_start rebuilds and re-announces the harness (§3 mapping table)", () => {
+test("session_start rebuilds and re-announces the harness ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.sessionStart();
@@ -230,7 +230,7 @@ test("session_start rebuilds and re-announces the harness (§3 mapping table)", 
   assert.equal(announced?.thinking, null);
 });
 
-test("session_info_changed re-announces unchanged state: the row has no name field (§3)", () => {
+test("session_info_changed re-announces unchanged state: the row has no name field ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   const event: SessionInfoChangedEvent = { type: "session_info_changed", name: "demo session" };
@@ -238,7 +238,7 @@ test("session_info_changed re-announces unchanged state: the row has no name fie
   assert.deepEqual(states(rec), [harness()], "the harness object is re-sent, name and all");
 });
 
-test("model_select and thinking_level_select rebuild the model and thinking fields (§3)", () => {
+test("model_select and thinking_level_select rebuild the model and thinking fields ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.modelSelect();
@@ -251,7 +251,7 @@ test("model_select and thinking_level_select rebuild the model and thinking fiel
   assert.equal(states(rec)[2]?.thinking, null);
 });
 
-test("idle flips at agent_start and agent_settled, never at agent_end (§3 rule 1)", () => {
+test("idle flips at agent_start and agent_settled, never at agent_end ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   const start: AgentStartEvent = { type: "agent_start" };
@@ -266,7 +266,7 @@ test("idle flips at agent_start and agent_settled, never at agent_end (§3 rule 
   assert.equal(states(rec)[1]?.idle, true, "agent_settled reports the run finished");
 });
 
-test("blocked is set by ui_prompt_start and cleared by ui_prompt_end (§3, §11)", () => {
+test("blocked is set by ui_prompt_start and cleared by ui_prompt_end ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   const start: UIPromptStartEvent = {
@@ -286,14 +286,14 @@ test("blocked is set by ui_prompt_start and cleared by ui_prompt_end (§3, §11)
   assert.equal(states(rec)[1]?.blocked, false);
 });
 
-test("pi turn_start becomes a turn_start frame carrying no id (§3 mapping table)", () => {
+test("pi turn_start becomes a turn_start frame carrying no id ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.turnStart(turnStart);
   assert.deepEqual(rec.frames, [{ type: "turn_start", at: 1 }]);
 });
 
-test("tool_execution_start and tool_execution_end become tool frames (§3 mapping table)", () => {
+test("tool_execution_start and tool_execution_end become tool frames ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   const start: ToolExecutionStartEvent = {
@@ -319,7 +319,7 @@ test("tool_execution_start and tool_execution_end become tool frames (§3 mappin
   assert.equal(toolStateOf(true), "error");
 });
 
-test("pi turn_end becomes a turn_end frame carrying messageEntryId and stopped (§3 rule 2, C11 ruling 3)", () => {
+test("pi turn_end becomes a turn_end frame carrying messageEntryId and stopped ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.turnStart(turnStart);
@@ -331,7 +331,7 @@ test("pi turn_end becomes a turn_end frame carrying messageEntryId and stopped (
   assert.equal(translator.turnOpen, false);
 });
 
-test("turn_end carries the aborted and error outcomes, and collapses the rest to null (§3, C11 ruling 3)", () => {
+test("turn_end carries the aborted and error outcomes, and collapses the rest to null ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.turnStart(turnStart);
@@ -344,7 +344,7 @@ test("turn_end carries the aborted and error outcomes, and collapses the rest to
   assert.deepEqual(turnEndStops(rec), ["aborted", "error", null]);
 });
 
-test("the no-frame rows emit nothing: agent_end, message_end, tool_execution_update, and message_start for roles other than user (§3, C11)", () => {
+test("the no-frame rows emit nothing: agent_end, message_end, tool_execution_update, and message_start for roles other than user ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.agentEnd();
@@ -356,7 +356,7 @@ test("the no-frame rows emit nothing: agent_end, message_end, tool_execution_upd
   assert.equal(rec.timers.length, 0, "and no batch window is armed");
 });
 
-test("message_start with role user becomes a user frame carrying pi's own text (§3, §6, C11)", () => {
+test("message_start with role user becomes a user frame carrying pi's own text ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.messageStart(userStart("Say hello in three words."));
@@ -365,7 +365,7 @@ test("message_start with role user becomes a user frame carrying pi's own text (
   ]);
 });
 
-test("user text blocks are joined by the shared text-block rule (§6, C11)", () => {
+test("user text blocks are joined by the shared text-block rule ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.messageStart(
@@ -464,7 +464,7 @@ test("a mid-run steer's user frame lands inside the open turn: after a delta, be
   assert.equal(order.slice(userAt + 1).includes("turn_end"), true, "before that turn closes");
 });
 
-test("a user frame is control-plane: never batched, and it flushes a pending delta first (§3 rule 3, C11)", () => {
+test("a user frame is control-plane: never batched, and it flushes a pending delta first ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.messageUpdate(update(["pending assistant text"], "pending assistant text"));
@@ -475,7 +475,7 @@ test("a user frame is control-plane: never batched, and it flushes a pending del
   assert.equal(rec.timers[0]?.cancelled, true, "the window the delta held is released");
 });
 
-test("delta coalescing sends one cumulative delta per batchMs window (§3, §11)", () => {
+test("delta coalescing sends one cumulative delta per batchMs window ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.messageUpdate(update(["a"], "a"));
@@ -491,7 +491,7 @@ test("delta coalescing sends one cumulative delta per batchMs window (§3, §11)
   assert.deepEqual(rec.frames, [{ type: "delta", at: 1, text: "abc" }]);
 });
 
-test("batchMs 0 sends every update verbatim (§10, §11)", () => {
+test("batchMs 0 sends every update verbatim ", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   translator.messageUpdate(update(["a"], "a"));
@@ -504,7 +504,7 @@ test("batchMs 0 sends every update verbatim (§10, §11)", () => {
   assert.equal(rec.timers.length, 0, "no batching window at 0");
 });
 
-test("delta text is recomputed from the partial, never from the chunk (§3 mapping table)", () => {
+test("delta text is recomputed from the partial, never from the chunk ", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   translator.messageUpdate(update(["first "], " "));
@@ -517,7 +517,7 @@ test("delta text is recomputed from the partial, never from the chunk (§3 mappi
   assert.equal(cumulativeText(update(["solo"], "solo").assistantMessageEvent), "solo");
 });
 
-test("thinking and tool-call deltas are dropped, and multi-block text joins with newlines (§3)", () => {
+test("thinking and tool-call deltas are dropped, and multi-block text joins with newlines ", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   const visible = streamMessage([text("visible")]);
@@ -558,7 +558,7 @@ test("thinking and tool-call deltas are dropped, and multi-block text joins with
   );
 });
 
-test("a pending batch is flushed before turn_start, turn_end, tool and state frames (§3 rule 3)", () => {
+test("a pending batch is flushed before turn_start, turn_end, tool and state frames ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   const flushBefore = (run: () => void): void => {
@@ -584,7 +584,7 @@ test("a pending batch is flushed before turn_start, turn_end, tool and state fra
   assert.deepEqual(types(rec), ["delta", "state"]);
 });
 
-test("the flush cancels the armed batch window so the delta is not sent twice (§3 rule 3)", () => {
+test("the flush cancels the armed batch window so the delta is not sent twice ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.messageUpdate(update(["text"], "text"));
@@ -599,7 +599,7 @@ test("the flush cancels the armed batch window so the delta is not sent twice (�
   );
 });
 
-test("the turn-closing fallback closes an open turn on the next turn_start (§3 rule 2)", () => {
+test("the turn-closing fallback closes an open turn on the next turn_start ", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   translator.turnStart(turnStart);
@@ -613,7 +613,7 @@ test("the turn-closing fallback closes an open turn on the next turn_start (§3 
   assert.equal(translator.turnOpen, true, "the new turn is open");
 });
 
-test("the turn-closing fallback closes an open turn on agent_settled, before the idle state (§3 rule 2)", () => {
+test("the turn-closing fallback closes an open turn on agent_settled, before the idle state ", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   translator.turnStart(turnStart);
@@ -623,7 +623,7 @@ test("the turn-closing fallback closes an open turn on agent_settled, before the
   assert.equal(translator.turnOpen, false);
 });
 
-test("a settled run with no turn open emits no fallback turn_end (§3 rule 2)", () => {
+test("a settled run with no turn open emits no fallback turn_end ", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   translator.turnStart(turnStart);
@@ -633,7 +633,7 @@ test("a settled run with no turn open emits no fallback turn_end (§3 rule 2)", 
   assert.equal(turnEndIds(rec)[0], "a1", "the real entry id, not the fallback");
 });
 
-test("a full run maps to the frame sequence §3 describes", () => {
+test("a full run maps to the frame sequence  describes", () => {
   const rec = recorder();
   const translator = make(rec, 0);
   const first = harness();
@@ -676,7 +676,7 @@ test("a full run maps to the frame sequence §3 describes", () => {
   assert.deepEqual(turnEndIds(rec), ["assistant-entry-1"]);
 });
 
-test("announceState re-announces live reads on every keepalive tick (§3, §6)", () => {
+test("announceState re-announces live reads on every keepalive tick ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   assert.equal(translator.keepaliveMs, 15_000);
@@ -689,7 +689,7 @@ test("announceState re-announces live reads on every keepalive tick (§3, §6)",
   assert.equal(second?.blocked, true);
 });
 
-test("close drops the pending batch and emits nothing (§3)", () => {
+test("close drops the pending batch and emits nothing ", () => {
   const rec = recorder();
   const translator = make(rec, 200);
   translator.messageUpdate(update(["unflushed"], "unflushed"));
@@ -699,7 +699,7 @@ test("close drops the pending batch and emits nothing (§3)", () => {
   assert.equal(translator.blocked, false);
 });
 
-test("the batch window is armed at the configured batchMs (§10)", () => {
+test("the batch window is armed at the configured batchMs ", () => {
   const rec = recorder();
   const translator = make(rec, 250);
   translator.messageUpdate(update(["x"], "x"));

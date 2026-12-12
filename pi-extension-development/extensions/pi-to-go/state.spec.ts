@@ -1,10 +1,10 @@
 /**
  * State: the harness object, its null fields, the live ctx reads, and the shared
- * assistant-text rule (§3 Objects, §6 Building history and Footer status, §11).
+ * assistant-text rule.
  *
  * Every pi value is a literal: `buildHarness` takes injected reads and
  * `harnessModelFromCtx` is typed against `ExtensionContext["model"]`, so these
- * specs assert the harness shape with no pi runtime (§11).
+ * specs assert the harness shape with no pi runtime.
  */
 
 import { strict as assert } from "node:assert";
@@ -24,7 +24,7 @@ import {
 } from "./state.ts";
 import type { Harness } from "./wire.ts";
 
-/** `ctx.model`, typed by pi's own context type (§8 rule 1). */
+/** `ctx.model`, typed by pi's own context type. */
 type CtxModel = NonNullable<ExtensionContext["model"]>;
 
 const model = (provider: string, id: string): CtxModel => ({
@@ -62,7 +62,7 @@ const idleState: ReadState = { idle: true, pending: false, blocked: false };
 
 const text = (value: string): ContentBlock => ({ type: "text", text: value });
 
-test("buildHarness carries every §3 harness field from the injected reads", () => {
+test("buildHarness carries every  harness field from the injected reads", () => {
   const harness: Harness = buildHarness(
     reads(
       { idle: false, pending: true, blocked: true },
@@ -80,7 +80,7 @@ test("buildHarness carries every §3 harness field from the injected reads", () 
   });
 });
 
-test("model and thinking are null when pi has none (§3 nullability)", () => {
+test("model and thinking are null when pi has none ", () => {
   const undefinedModel = buildHarness(reads(idleState));
   assert.equal(undefinedModel.model, null);
   assert.equal(undefinedModel.thinking, null);
@@ -99,7 +99,7 @@ test("harnessModelFromCtx maps ctx.model to provider and id", () => {
   assert.deepEqual(harness.model, { provider: "openai", id: "gpt-5" });
 });
 
-test("idle, pending and blocked are read on every call, so a change self-heals (§3)", () => {
+test("idle, pending and blocked are read on every call, so a change self-heals ", () => {
   const state: ReadState = { idle: true, pending: false, blocked: false };
   const harnessReads = reads(state);
   const first = buildHarness(harnessReads);
@@ -120,14 +120,14 @@ test("idle, pending and blocked are read on every call, so a change self-heals (
   assert.deepEqual([third.idle, third.pending, third.blocked], [true, false, false], "settled");
 });
 
-test("blocked is the dialog state the reads report: ui_prompt_start and ui_prompt_end (§11)", () => {
+test("blocked is the dialog state the reads report: ui_prompt_start and ui_prompt_end ", () => {
   const state: ReadState = { idle: true, pending: false, blocked: true };
   assert.equal(buildHarness(reads(state)).blocked, true, "pi waits on a terminal dialog");
   state.blocked = false;
   assert.equal(buildHarness(reads(state)).blocked, false, "dialog closed");
 });
 
-test("assistant text joins text blocks in contentIndex order with newlines (§3, §6)", () => {
+test("assistant text joins text blocks in contentIndex order with newlines ", () => {
   const blocks: ContentBlock[] = [
     { type: "text", text: "first" },
     { type: "text", text: "second" },
@@ -138,7 +138,7 @@ test("assistant text joins text blocks in contentIndex order with newlines (§3,
   assert.equal(joinAssistantText([{ type: "text", text: "only" }]), "only");
 });
 
-test("thinking, tool-call and image blocks are dropped from assistant text (§6)", () => {
+test("thinking, tool-call and image blocks are dropped from assistant text ", () => {
   const blocks: ContentBlock[] = [
     { type: "thinking" },
     text("before the tool"),
@@ -149,14 +149,14 @@ test("thinking, tool-call and image blocks are dropped from assistant text (§6)
   assert.equal(joinAssistantText(blocks), "before the tool\nafter the tool");
 });
 
-test("joinMessageText passes a bare string through and joins a block array (§6)", () => {
+test("joinMessageText passes a bare string through and joins a block array ", () => {
   assert.equal(joinMessageText("plain prompt"), "plain prompt");
   assert.equal(joinMessageText(""), "");
   assert.equal(joinMessageText([text("line one"), text("line two")]), "line one\nline two");
   assert.equal(joinMessageText([{ type: "image" }, text("caption")]), "caption");
 });
 
-test("tailView appends the ellipsis only when text was actually cut (§11)", () => {
+test("tailView appends the ellipsis only when text was actually cut ", () => {
   const exact = "x".repeat(800);
   assert.equal(tailView(exact, 800), exact);
   assert.equal(tailView(exact, 800).endsWith(VIEW_ELLIPSIS), false, "no ellipsis at the limit");

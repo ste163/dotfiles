@@ -1,24 +1,26 @@
 /**
- * The harness object builder and the assistant-text rule shared by both surfaces
- * (pi-to-go.md §3 Objects, §6 Building history, Footer status).
+ * The harness object builder and the assistant-text rule shared by both surfaces.
  *
  * `state.ts` turns live pi context values into the wire `harness` object: `idle`
  * and `pending` are read from `ctx.isIdle()` / `ctx.hasPendingMessages()` at the
  * moment of the read, `blocked` is the dialog state, and `model`/`thinking` are
  * nullable because `ctx.model` is `Model | undefined` and `ctx.thinkingLevel` is
- * optional (§3). Nothing is cached: every call reads live, so a value that
- * changed with no pi event is correct on the next read (§3 "State and history
- * are separate mechanisms").
+ * optional. Nothing is cached: every call reads live, so a value that changed with
+ * no pi event is correct on the next read. State and history are separate
+ * mechanisms — history is never a snapshot of state, and a client that reads
+ * history to learn the current model is reading the past.
  *
  * The text rule lives here because the stream and history must produce identical
- * assistant text (§6): the text blocks of one assistant message, concatenated in
- * `contentIndex` order (pi stores the content array in that order) and joined
- * with newlines, with thinking and tool-call blocks dropped. `view.ts` imports
- * this helper; `events.ts` imports it for the cumulative delta text.
+ * assistant text: the text blocks of one assistant message, concatenated in
+ * `contentIndex` order (pi stores the content array in that order) and joined with
+ * newlines, with thinking and tool-call blocks dropped. `view.ts` imports this
+ * helper; `events.ts` imports it for the cumulative delta text. One rule, one
+ * definition: if the two surfaces ever disagree about a message, this is the only
+ * place the disagreement can come from.
  *
  * Every pi value arrives as a parameter, and pi arrives as types only through
- * `pi.ts` (§8 rules 1 and 2), so a spec needs no live pi runtime (§11). No
- * `enum` (§8 rule 7) and explicit `.ts` on every relative import (§8 rule 8).
+ * `pi.ts`, so a spec needs no live pi runtime. No `enum`, and explicit `.ts` on
+ * every relative import.
  */
 
 import type { ExtensionContext } from "./pi.ts";
@@ -37,7 +39,7 @@ export interface ContentBlock {
   readonly text?: string;
 }
 
-/** A model reduced to the two fields the harness row carries (§3). */
+/** A model reduced to the two fields the harness row carries — the rest of pi's `Model` is not on the wire. */
 export interface ModelSource {
   readonly provider: string;
   readonly id: string;
@@ -48,7 +50,8 @@ export const VIEW_ELLIPSIS = "...";
 
 /**
  * The shared text-block rule: text blocks in `contentIndex` order, joined with
- * newlines; thinking, tool-call and image blocks contribute nothing (§3, §6).
+ * newlines; thinking, tool-call and image blocks contribute nothing, so a client
+ * never sees a chain-of-thought block as assistant prose.
  */
 export function joinAssistantText(blocks: readonly ContentBlock[]): string {
   const texts: string[] = [];
@@ -69,7 +72,8 @@ export function joinMessageText(content: string | readonly ContentBlock[]): stri
 /**
  * Tail one assistant text to `viewTailChars`: keep the leading `maxChars`
  * characters and append the ellipsis. The ellipsis appears only when text was
- * actually cut (§3, §6, §11).
+ * actually cut, so a client cannot read a trailing `...` as a truncation that
+ * never happened.
  */
 export function tailView(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -79,7 +83,8 @@ export function tailView(text: string, maxChars: number): string {
 
 /**
  * `{ provider, id }` from anything carrying them, null when no model is selected.
- * `ctx.model` is `Model | undefined`, so undefined maps to null (§3).
+ * `ctx.model` is `Model | undefined`, so undefined maps to null: the wire says
+ * null, never absent, and a client renders one shape.
  */
 export function harnessModel(model: ModelSource | null | undefined): HarnessModel | null {
   if (model === null || model === undefined) return null;
@@ -89,23 +94,23 @@ export function harnessModel(model: ModelSource | null | undefined): HarnessMode
 /**
  * `ctx.model` -> `harness.model`, typed straight against pi's own context type.
  * This is the compile-time binding between the seam and pi: a pi change to
- * `ExtensionContext["model"]` breaks here and nowhere else (§8 rule 1).
+ * `ExtensionContext["model"]` breaks here and nowhere else.
  */
 export function harnessModelFromCtx(model: ExtensionContext["model"]): HarnessModel | null {
   return harnessModel(model);
 }
 
 /**
- * The live reads one harness object is built from — the ctx reads §6 lists,
- * injected so a spec asserts a harness without a pi process (§11).
+ * The live reads one harness object is built from, injected so a spec asserts a
+ * harness without a pi process.
  */
 export interface HarnessReads {
-  /** Six hex characters, generated by the bridge and stable for the process (§2). */
+  /** Six hex characters, generated by the bridge and stable for the process, including across a `/reload`. */
   readonly id: string;
   readonly cwd: string;
   /** pi `ctx.model`, undefined when none is selected. */
   readonly model: ModelSource | null | undefined;
-  /** pi `ctx.thinkingLevel`, optional in the pi type (§3). */
+  /** pi `ctx.thinkingLevel`, optional in the pi type, so a harness can have no thinking level. */
   readonly thinkingLevel: string | null | undefined;
   /** pi `ctx.isIdle()`, read at this moment. */
   isIdle(): boolean;
@@ -113,7 +118,9 @@ export interface HarnessReads {
   hasPendingMessages(): boolean;
   /**
    * pi dialog state: true while pi waits on a terminal dialog, set by
-   * `ui_prompt_start` and cleared by `ui_prompt_end` (§3 mapping table).
+   * `ui_prompt_start` and cleared by `ui_prompt_end`. Nothing else clears it, so
+   * a missed `ui_prompt_end` leaves a harness looking blocked until the next
+   * session start re-reads it.
    */
   isBlocked(): boolean;
 }

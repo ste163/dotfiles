@@ -1,9 +1,9 @@
 /**
  * The static handler: the MIME map, the prefix guard, the traversal guard, the
- * `%00` refusal, and the `no-store` on `/` (pi-to-go.md §3 Static serving, §5).
+ * `%00` refusal, and the `no-store` on `/`.
  *
  * File reads and stats are injected seams over an in-memory map: no filesystem
- * exists, so no listing can be produced and no path can escape (§11).
+ * exists, so no listing can be produced and no path can escape.
  */
 
 import assert from "node:assert/strict";
@@ -99,7 +99,7 @@ function testResponse(): TestResponse {
       }
     },
     onEnd: () => {},
-    // The seam-shape binding the SSE writer uses (§5); the static handler never streams.
+    // The seam-shape binding the SSE writer uses; the static handler never streams.
     onDrain: () => {},
   };
   return res;
@@ -141,7 +141,7 @@ test("GET / with no index.html is a 404, not an empty page", async () => {
   assert.deepEqual(calls.read, []);
 });
 
-test("the MIME map covers the §3 extensions and nothing else", () => {
+test("the MIME map covers the  extensions and nothing else", () => {
   assert.deepEqual(Object.keys(MIME_TYPES).toSorted(), [
     ".css",
     ".html",
