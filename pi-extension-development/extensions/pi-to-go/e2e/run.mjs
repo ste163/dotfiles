@@ -582,7 +582,7 @@ const PALETTE_MARKER = "--pi-accent";
  * Every mount id the page's reducer writes into. A page that renders nothing in a
  * browser cannot carry all six, which is why the leg reads them from the served bytes.
  */
-const PAGE_MOUNT_IDS = ["rail", "chat", "composer", "header", "footer", "log"];
+const PAGE_MOUNT_IDS = ["rail", "chat", "composer", "footer"];
 
 /** Every quoted `src=`/`href=` value in a page, in source order. */
 const srcHrefValues = (html) =>
@@ -638,6 +638,9 @@ const nodesWithClass = (node, className, found = []) => {
   return found;
 };
 
+/** True when a needle occurs exactly once: the count a no-duplication leg asserts. */
+const exactlyOnce = (value) => value === 1;
+
 /** The text a node renders: its own, or its descendants' joined. */
 const renderedText = (node) =>
   node.children.length === 0 ? node.textContent : node.children.map(renderedText).join("");
@@ -647,17 +650,8 @@ const stubResponse = (body) => ({ ok: true, json: () => Promise.resolve(body) })
 
 /** The stubbed browser the page's script runs against: DOM, location, fetch, EventSource. */
 const stubPageWorld = (options = {}) => {
-  const ids = [
-    "rail",
-    "chat",
-    "prompt",
-    "hint",
-    "headerLine1",
-    "headerLine2",
-    "footer",
-    "log",
-    "form",
-  ];
+  // The ids the page actually has; nothing for a panel or a log that no longer exists.
+  const ids = ["rail", "chat", "prompt", "hint", "footer", "form"];
   const byId = new Map(ids.map((id) => [id, stubNode(id)]));
   /** Every stream the page opened, in order. */
   const eventSources = [];
@@ -676,7 +670,14 @@ const stubPageWorld = (options = {}) => {
     addEventListener: () => {},
     visibilityState: "visible",
   };
-  const window = { location: { host: "scratch.test:45199" } };
+  const window = {
+    location: { host: "scratch.test:45199" },
+    // No media query engine here: the page asks about reduced motion and gets "no".
+    matchMedia: () => ({ matches: false }),
+    // The composer measures its own line height and padding to decide whether the send
+    // button sits centred or pinned to the bottom edge.
+    getComputedStyle: () => ({ lineHeight: "17.55px", paddingTop: "0px", paddingBottom: "0px" }),
+  };
   const response = stubResponse;
   /** Every path the page fetched, so a leg can assert what it asked for. */
   const fetches = [];
@@ -713,6 +714,7 @@ const stubPageWorld = (options = {}) => {
       close() {}
     },
     setInterval: () => 0,
+    clearInterval: () => {},
     setTimeout: () => 0,
     console: { log: () => {}, error: () => {}, warn: () => {} },
   });
@@ -783,6 +785,52 @@ const pageReducerFacts = async (served) => {
     reqId: turn.reqId,
     open: turn.open,
     assistantText: turn.assistantText,
+  };
+};
+
+/**
+ * The single status strip, rendered for one harness: every fact the page knows must
+ * appear, and none of them twice.
+ */
+const pageStatusStripFacts = async (served) => {
+  const script = pageScriptOf(served);
+  if (script === null) failLoudly("the served page carries no inline script to exercise");
+  const { context, byId } = stubPageWorld();
+  runInContext(script, context, { filename: "served-page-inline-script" });
+  await sleep(0);
+  context.state.clients = 2;
+  const harness = {
+    id: "4f8ca9",
+    cwd: "/repo/app",
+    model: { provider: "lan", id: "test-model" },
+    thinking: "high",
+    idle: false,
+    pending: true,
+    blocked: true,
+  };
+  context.state.harness = harness;
+  context.renderFooter(harness);
+  // The rail is where a harness is named and where the selected one is marked, so the
+  // id is asserted there: it must not be lost, and it must not be repeated below.
+  context.renderRail([harness]);
+  const footer = byId.get("footer");
+  const text = renderedText(footer);
+  const railText = renderedText(byId.get("rail"));
+  const count = (needle) => text.split(needle).length - 1;
+  return {
+    text,
+    app: count("pi-to-go"),
+    idInStrip: count("4f8ca9"),
+    idInRail: railText.split("4f8ca9").length - 1,
+    cwd: count("/repo/app"),
+    model: count("lan/test-model"),
+    thinking: count("high"),
+    working: count("Working…"),
+    queued: count("queued"),
+    blocked: count("blocked"),
+    url: count("url:"),
+    clients: count("2 clients connected"),
+    headerPresent: byId.has("header") && byId.get("header").children.length > 0,
   };
 };
 
@@ -1233,6 +1281,28 @@ const run = async () => {
       autoSelect.streams.length === 1 &&
       autoSelect.streams[0].endsWith(`/api/harness/${autoSelect.firstId}/stream`),
     `page opened with two harnesses: selected ${JSON.stringify(autoSelect.selected)} (first is ${JSON.stringify(autoSelect.firstId)}, second ${JSON.stringify(autoSelect.secondId)}), history read ${JSON.stringify(autoSelect.historyFor)}, streams opened ${JSON.stringify(autoSelect.streams)}`,
+  );
+
+  // One status strip, every fact once. The page knows ten things about a harness and
+  // its connection; a fact printed twice is the duplication this leg exists to catch,
+  // and a fact printed zero times is the loss it also catches.
+  const strip = await pageStatusStripFacts(served);
+  const stripCounts = `pi-to-go×${String(strip.app)} cwd×${String(strip.cwd)} model×${String(strip.model)} thinking×${String(strip.thinking)} working×${String(strip.working)} queued×${String(strip.queued)} blocked×${String(strip.blocked)} url×${String(strip.url)} clients×${String(strip.clients)}; id: ${String(strip.idInRail)} in the rail, ${String(strip.idInStrip)} in the strip`;
+  check(
+    "0-status-strip-carries-every-fact-once",
+    exactlyOnce(strip.app) &&
+      strip.idInStrip === 0 &&
+      strip.idInRail === 1 &&
+      exactlyOnce(strip.cwd) &&
+      exactlyOnce(strip.model) &&
+      exactlyOnce(strip.thinking) &&
+      exactlyOnce(strip.working) &&
+      exactlyOnce(strip.queued) &&
+      exactlyOnce(strip.blocked) &&
+      exactlyOnce(strip.url) &&
+      exactlyOnce(strip.clients) &&
+      strip.headerPresent === false,
+    `strip ${JSON.stringify(strip.text)}: ${stripCounts}; separate second panel present: ${String(strip.headerPresent)}`,
   );
 
   // --- two real bridged rpc harnesses ---
