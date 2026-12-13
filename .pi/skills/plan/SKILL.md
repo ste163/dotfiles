@@ -40,6 +40,14 @@ Diagrams: only for layout-moving UI changes or complex cross-boundary
 architecture. One labeled ASCII diagram, one idea, redraw only what was
 corrected.
 
+## Summary
+- first section, always present: the change in layman's terms, what the
+  reader gets that they do not have today.
+- no symbols, no paths, no mechanism. A reader who never opens the files
+  should still follow it.
+- shape follows the discussion: one paragraph, a few bullets, or pros and
+  cons when the change is a tradeoff. Pick whichever reads clearest.
+
 ## Current state
 - what exists today, one path or symbol per line: the code in play, its
   callers, and the constraint it imposes on the change.
