@@ -4,11 +4,13 @@ import {
   contentSnippet,
   createOllamaHttp,
   createWebApi,
-  DEFAULT_MAX_RESULTS,
-  OLLAMA_BASE_URL,
   type FetchLike,
+  type WebApiOptions,
   type WebHttp,
 } from "./web.ts";
+
+/** Configured values, deliberately unlike a real machine's. */
+const OPTIONS: WebApiOptions = { baseUrl: "http://ollama.test:11434", maxResults: 3 };
 
 interface RecordedCall {
   url: string;
@@ -38,12 +40,6 @@ const genericPostJson = (handler: (url: string, body: unknown) => Promise<unknow
   postJson: async <T>(url: string, body: unknown): Promise<T> => (await handler(url, body)) as T,
 });
 
-test("OLLAMA_BASE_URL defaults to the Mac's local Ollama", () => {
-  // Regression: the web backend must not drift off localhost — the box runs
-  // strata only, so search/fetch always comes from this machine's Ollama.
-  assert.equal(OLLAMA_BASE_URL, "http://127.0.0.1:11434");
-});
-
 test("createOllamaHttp posts JSON and parses the response", async () => {
   const calls: RecordedCall[] = [];
   const http = createOllamaHttp(
@@ -67,17 +63,17 @@ test("createOllamaHttp throws on non-ok responses", async () => {
   await assert.rejects(() => http.postJson("http://x", {}), /404 Not Found/);
 });
 
-test("createWebApi search uses the default max results and normalizes missing results", async () => {
+test("createWebApi search uses the configured max results and normalizes missing results", async () => {
   const calls: RecordedCall[] = [];
   const http = genericPostJson(async (url, body) => {
     calls.push({ url, method: undefined, headers: undefined, body: undefined });
     const parsed = body as { max_results: number };
-    if (parsed.max_results === DEFAULT_MAX_RESULTS) {
+    if (parsed.max_results === OPTIONS.maxResults) {
       return { results: [{ title: "T", url: "u", content: "c" }] };
     }
     return {};
   });
-  const api = createWebApi(http);
+  const api = createWebApi(http, OPTIONS);
   const results = await api.search("q");
   assert.equal(results.length, 1);
   assert.equal(results[0]?.title, "T");
@@ -85,14 +81,27 @@ test("createWebApi search uses the default max results and normalizes missing re
   assert.equal(empty.length, 0);
 });
 
+test("createWebApi search posts to the configured base url", async () => {
+  let url = "";
+  const api = createWebApi(
+    genericPostJson(async (sent) => {
+      url = sent;
+      return { results: [] };
+    }),
+    OPTIONS,
+  );
+  await api.search("q");
+  assert.equal(url, `${OPTIONS.baseUrl}/api/experimental/web_search`);
+});
+
 test("createWebApi fetchPage passes the url through", async () => {
   let body: unknown;
   const http = genericPostJson(async (url, sent) => {
-    assert.equal(url, `${OLLAMA_BASE_URL}/api/experimental/web_fetch`);
+    assert.equal(url, `${OPTIONS.baseUrl}/api/experimental/web_fetch`);
     body = sent;
     return { title: "Page", content: "Body" };
   });
-  const api = createWebApi(http);
+  const api = createWebApi(http, OPTIONS);
   const page = await api.fetchPage("https://example.com");
   assert.deepEqual(body, { url: "https://example.com" });
   assert.equal(page.title, "Page");

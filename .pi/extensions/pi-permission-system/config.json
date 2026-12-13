@@ -5,7 +5,7 @@
     "write": "allow",
     "path": {
       "*": "allow",
-      "*.env": "deny",
+      "*.env": "ask",
       "*.env.*": "deny",
       "*.env.example": "allow"
     },

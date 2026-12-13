@@ -16,7 +16,7 @@ const validRow = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-test("a well-formed deep-task row becomes a job row", () => {
+test("a well-formed research row becomes a job row", () => {
   assert.deepEqual(toJobRow(validRow()), {
     jobId: "job-1",
     status: "running",
@@ -140,7 +140,7 @@ test("the query maps rows and keeps only the usable ones", () => {
     closed,
   );
 
-  const rows = makeQueryJobs(() => db)("/db/deep-task.sqlite", "deep-task");
+  const rows = makeQueryJobs(() => db)("/db/research.sqlite", "research.job");
 
   assert.deepEqual(rows, [
     { jobId: "a", status: "running", brief: "one", step: 1 },
@@ -180,14 +180,14 @@ test("a database error still closes the connection", () => {
   };
 
   assert.throws(
-    () => makeQueryJobs(() => db)("/db/deep-task.sqlite", "deep-task"),
+    () => makeQueryJobs(() => db)("/db/research.sqlite", "research.job"),
     /no such table/,
   );
   assert.equal(closed.closed, 1);
 });
 
 test("an opener error propagates to the caller", () => {
-  assert.throws(() => makeQueryJobs(brokenOpen)("/nope.sqlite", "deep-task"), /SQLITE_CANTOPEN/);
+  assert.throws(() => makeQueryJobs(brokenOpen)("/nope.sqlite", "research.job"), /SQLITE_CANTOPEN/);
 });
 
 test("the real opener reads sqlite in memory without touching a file", () => {

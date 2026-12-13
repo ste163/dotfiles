@@ -1,7 +1,7 @@
 # durable-watch
 
-Watches the durable jobs the current session submitted — deep-task jobs and
-researcher jobs — and tells the agent when one of them finishes.
+Watches the durable jobs the current session submitted — researcher jobs —
+and tells the agent when one of them finishes.
 
 Everything is session-scoped. The extension keeps its state in memory, keyed
 to the session that created it; nothing is written to disk, and when the
@@ -10,7 +10,7 @@ submitted in one session is not watched from another.
 
 ## Ownership
 
-A session owns the jobs it submits. When a `task_submit` or `research_submit`
+A session owns the jobs it submits. When a `research_submit`
 call finishes without an error, the extension reads the job UUID out of the
 tool result text and adds it to the session's owned set. Jobs submitted
 elsewhere — by another session, by hand, in a previous run — are never
@@ -18,8 +18,8 @@ tracked, because the session has no claim on them.
 
 The job UUID is the identifier the tools speak: `tasks.record->>'$.jobId'`
 in the agent database, not the integer `tasks.id`. Alerts and the tool calls
-the alert recommends (`research_status('<jobId>')`, `research_report('<jobId>')`,
-`task_status('<jobId>')`, `task_report('<jobId>')`) all use that UUID.
+the alert recommends (`research_status('<jobId>')`, `research_report('<jobId>')`)
+all use that UUID.
 
 ## Footer
 
@@ -47,8 +47,7 @@ extension calls `pi.sendMessage` with the custom type
 `triggerTurn: true`, so it wakes the agent itself; when a turn is active
 (`ctx.isIdle()` false) the message goes out with `deliverAs: "steer"` and
 lands in the running turn. The alert tells the agent to pull the job's status
-and report — the researcher's `research_status`/`research_report`, deep-task's
-`task_status`/`task_report` — summarize it, and stop.
+and report — `research_status`/`research_report` — summarize it, and stop.
 
 Each owned job wakes the session exactly once: the job is marked announced
 before the send, so a send that throws cannot retry on the next poll, and a
@@ -62,9 +61,8 @@ or unreadable database is skipped, and no poll failure reaches the session.
 
 ## Configuration
 
-`DEEP_TASK_DB` overrides the deep-task database path (default
-`~/.pi/agent/durable/deep-task.sqlite`) and `RESEARCH_DB` the researcher's
-(default `~/.pi/agent/durable/research.sqlite`). Each agent descriptor names
+`RESEARCH_DB` overrides the researcher's database path (default
+`~/.pi/agent/durable/research.sqlite`). Each agent descriptor names
 its own database, the `tasks.kind` of its jobs, and the submit, status, and
 report tools its alerts quote. The read is open-only: the watcher never writes
 to a database.

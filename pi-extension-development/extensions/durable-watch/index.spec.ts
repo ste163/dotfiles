@@ -92,8 +92,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const JOB = "12345678-1234-1234-1234-1234567890ab";
 const OTHER_JOB = "87654321-4321-4321-4321-4321567890ab";
 
-/** tasks.kind of the two watched agents; the row map is keyed by these. */
-const TASK_KIND = "deep-task";
+/** tasks.kind of the watched agent; the row map is keyed by it. */
 const RESEARCH_KIND = "research.job";
 
 /**
@@ -146,7 +145,7 @@ test("deps query by kind, so each agent reads only its own jobs", () => {
   assert.equal(typeof factory, "function");
   assert.deepEqual(
     AGENTS.map((agent) => agent.kind),
-    ["deep-task", "research.job"],
+    ["research.job"],
   );
 });
 
@@ -168,9 +167,9 @@ test("fake pi exposes a void sendMessage", () => {
 });
 
 test("footer part counts running jobs with the newest step", () => {
-  const counts: AgentCounts[] = [{ label: "durable-task", running: 2, newestStep: 7, done: 0 }];
+  const counts: AgentCounts[] = [{ label: "research", running: 2, newestStep: 7, done: 0 }];
   const parts = buildFooterParts(counts, identityTheme);
-  assert.deepEqual(parts, [" durable-task: 2 running (step 7)"]);
+  assert.deepEqual(parts, [" research: 2 running (step 7)"]);
 });
 
 test("footer part counts finished jobs", () => {
@@ -181,16 +180,16 @@ test("footer part counts finished jobs", () => {
   assert.deepEqual(parts, [" research: 1 done"]);
 });
 
-test("footer reports every watched agent the session has jobs on", () => {
+test("footer reports one row per count: running first, then finished", () => {
   const parts = buildFooterParts(
     [
-      { label: "durable-task", running: 1, newestStep: 4, done: 0 },
+      { label: "research", running: 1, newestStep: 4, done: 0 },
       { label: "research", running: 2, newestStep: 9, done: 1 },
     ],
     identityTheme,
   );
   assert.deepEqual(parts, [
-    " durable-task: 1 running (step 4)",
+    " research: 1 running (step 4)",
     " research: 2 running (step 9)",
     " research: 1 done",
   ]);
@@ -198,18 +197,13 @@ test("footer reports every watched agent the session has jobs on", () => {
 
 test("footer is empty with no running and no finished jobs", () => {
   const parts = buildFooterParts(
-    [
-      { label: "durable-task", running: 0, newestStep: 0, done: 0 },
-      { label: "research", running: 0, newestStep: 0, done: 0 },
-    ],
+    [{ label: "research", running: 0, newestStep: 0, done: 0 }],
     identityTheme,
   );
   assert.deepEqual(parts, []);
 });
 
-test("isSubmitResult accepts both agents' submit tools, bare and MCP-prefixed", () => {
-  assert.equal(isSubmitResult("task_submit"), true);
-  assert.equal(isSubmitResult("mcp__deep_task__task_submit"), true);
+test("isSubmitResult accepts the researcher's submit tool, bare and MCP-prefixed", () => {
   assert.equal(isSubmitResult("research_submit"), true);
   assert.equal(isSubmitResult("mcp__researcher__research_submit"), true);
 });
@@ -268,11 +262,11 @@ test("a finished owned job wakes an idle session with its agent's tools", async 
 
 test("a finished owned job steers a running turn", async () => {
   const pi = createFakePi();
-  const deps = rowDeps({ [TASK_KIND]: [row(JOB, "terminal", "build the thing", 9)] });
+  const deps = rowDeps({ [RESEARCH_KIND]: [row(JOB, "terminal", "build the thing", 9)] });
   await start(deps, pi, createCtx(pi, { idle: false }));
   await pi.handlers.tool_result?.(
     {
-      toolName: "mcp__deep_task__task_submit",
+      toolName: "mcp__researcher__research_submit",
       isError: false,
       content: [{ type: "text", text: JOB }],
     } as never,
@@ -283,7 +277,7 @@ test("a finished owned job steers a running turn", async () => {
   assert.equal(pi.sent.length, 1);
   assert.equal(pi.sentOptions[0]?.deliverAs, "steer");
   assert.equal(pi.sentOptions[0]?.triggerTurn, undefined);
-  assert.ok((pi.sent[0]?.content ?? "").includes("task_report"));
+  assert.ok((pi.sent[0]?.content ?? "").includes("research_report"));
 });
 
 test("each owned job wakes the session exactly once", async () => {
@@ -347,16 +341,21 @@ test("a submit result with no job id claims nothing", async () => {
 test("a broken agent database is skipped and the session hears nothing", async () => {
   const pi = createFakePi();
   const deps = rowDeps(
-    { [TASK_KIND]: [row(JOB, "running", "brief", 1)] },
+    { [RESEARCH_KIND]: [row(JOB, "running", "topic", 1)] },
     { throwOn: RESEARCH_KIND },
   );
   await start(deps, pi);
   await pi.handlers.tool_result?.(
-    { toolName: "task_submit", isError: false, content: [{ type: "text", text: JOB }] } as never,
+    {
+      toolName: "research_submit",
+      isError: false,
+      content: [{ type: "text", text: JOB }],
+    } as never,
     createCtx(pi) as never,
   );
   await settle();
-  assert.equal(pi.statusCalls.at(-1)?.text, " durable-task: 1 running (step 1)");
+  assert.deepEqual(pi.sent, []);
+  assert.equal(pi.statusCalls.at(-1)?.text, undefined);
 });
 
 test("the poll timer is cancelled at shutdown", async () => {
@@ -390,11 +389,10 @@ test("the footer is untouched without UI", async () => {
   assert.deepEqual(pi.statusCalls, []);
 });
 
-test("both agents report their own counts in one footer row set", async () => {
+test("the footer aggregates the watched agent's owned jobs into one row", async () => {
   const pi = createFakePi();
   const deps = rowDeps({
-    [RESEARCH_KIND]: [row(JOB, "running", "topic", 2)],
-    [TASK_KIND]: [row(OTHER_JOB, "running", "brief", 7)],
+    [RESEARCH_KIND]: [row(JOB, "running", "topic", 2), row(OTHER_JOB, "running", "brief", 7)],
   });
   await start(deps, pi);
   await pi.handlers.tool_result?.(
@@ -408,19 +406,14 @@ test("both agents report their own counts in one footer row set", async () => {
   await settle();
   await pi.handlers.tool_result?.(
     {
-      toolName: "task_submit",
+      toolName: "mcp__researcher__research_submit",
       isError: false,
       content: [{ type: "text", text: OTHER_JOB }],
     } as never,
     createCtx(pi) as never,
   );
   await settle();
-  // Each part carries its own leading space and the parts join with two, so
-  // neighbouring agents are separated by three spaces in the footer line.
-  assert.equal(
-    pi.statusCalls.at(-1)?.text,
-    " durable-task: 1 running (step 7)   research: 1 running (step 2)",
-  );
+  assert.equal(pi.statusCalls.at(-1)?.text, " research: 2 running (step 7)");
 });
 
 test("the poll timer refreshes the footer on its own", async () => {

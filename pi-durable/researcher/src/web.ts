@@ -48,8 +48,11 @@ export interface WebApi {
   fetchPage(url: string): Promise<FetchResult>;
 }
 
-export const OLLAMA_BASE_URL = process.env["OLLAMA_BASE_URL"] ?? "http://127.0.0.1:11434";
-export const DEFAULT_MAX_RESULTS = 5;
+/** Where the web endpoints live and how many results a query defaults to. */
+export interface WebApiOptions {
+  baseUrl: string;
+  maxResults: number;
+}
 
 export function createOllamaHttp(fetchFn: FetchLike): WebHttp {
   return {
@@ -67,11 +70,12 @@ export function createOllamaHttp(fetchFn: FetchLike): WebHttp {
   };
 }
 
-export function createWebApi(http: WebHttp, baseUrl: string = OLLAMA_BASE_URL): WebApi {
+export function createWebApi(http: WebHttp, options: WebApiOptions): WebApi {
+  const { baseUrl } = options;
   return {
     async search(
       query: string,
-      maxResults: number = DEFAULT_MAX_RESULTS,
+      maxResults: number = options.maxResults,
     ): Promise<readonly SearchResult[]> {
       const response = await http.postJson<{ results?: SearchResult[] }>(
         `${baseUrl}/api/experimental/web_search`,

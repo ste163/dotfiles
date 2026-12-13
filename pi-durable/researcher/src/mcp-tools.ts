@@ -10,7 +10,7 @@
  */
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type ConversationId, type Harness, type TaskId } from "@earendil-works/pi-durable";
+import { type ConversationId, type Harness, type ModelRef, type TaskId } from "@earendil-works/pi-durable";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -43,6 +43,8 @@ export interface ReportFiles {
 export interface McpToolsDeps {
   harness: Harness;
   homeDir: string;
+  /** Worker model claimed jobs run on; comes from the loaded config. */
+  model: ModelRef;
   files?: ReportFiles;
   now?: () => number;
   uuid?: () => string;
@@ -163,7 +165,7 @@ export function registerResearchTools(server: McpServer, deps: McpToolsDeps): vo
   const uuid = deps.uuid ?? (() => randomUUID());
   const selfPid = deps.selfPid ?? process.pid;
   const isAlive = deps.isAlive ?? processAlive;
-  const pumpDeps = { harness: deps.harness, selfPid, probe: { now, isAlive } };
+  const pumpDeps = { harness: deps.harness, selfPid, probe: { now, isAlive }, model: deps.model };
 
   /** Tick the queue driver without letting a failure reach the session. */
   const tick = async (): Promise<void> => {

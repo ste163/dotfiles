@@ -23,25 +23,12 @@ export interface AgentDescriptor {
   reportTool: string;
 }
 
-/** deep-task's job database, overridable per machine with DEEP_TASK_DB. */
-const deepTaskDbPath = (): string =>
-  process.env["DEEP_TASK_DB"] ?? join(homedir(), ".pi", "agent", "durable", "deep-task.sqlite");
-
 /** The researcher's job database, overridable per machine with RESEARCH_DB. */
 const researchDbPath = (): string =>
   process.env["RESEARCH_DB"] ?? join(homedir(), ".pi", "agent", "durable", "research.sqlite");
 
 /** The agents the watcher polls, in footer order. */
 export const AGENTS: readonly AgentDescriptor[] = [
-  {
-    id: "durable-task",
-    label: "durable-task",
-    dbPath: deepTaskDbPath(),
-    kind: "deep-task",
-    submitTool: "task_submit",
-    statusTool: "task_status",
-    reportTool: "task_report",
-  },
   {
     id: "researcher",
     label: "research",

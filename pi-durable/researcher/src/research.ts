@@ -28,7 +28,6 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { arr, obj, str } from "@earendil-works/pi-schema";
-import { MODEL_ID, PROVIDER_ID } from "./constants.ts";
 import { contentSnippet, type WebApi } from "./web.ts";
 
 // --------------------------------------------------------------------------
@@ -212,12 +211,7 @@ export const MAX_PASSES = 3;
 /** Pass ceiling for light mode. */
 export const LIGHT_MAX_PASSES = 2;
 
-export const DEFAULT_WORKER_MODEL: ModelRef = {
-  provider: PROVIDER_ID,
-  modelId: MODEL_ID,
-};
-
-export function workerAgent(model: ModelRef = DEFAULT_WORKER_MODEL): AgentChange {
+export function workerAgent(model: ModelRef): AgentChange {
   return {
     model,
     instructions: WORKER_INSTRUCTIONS,

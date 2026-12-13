@@ -182,6 +182,7 @@ function buildDeps(harness: FakeHarness, files?: ReportFiles): McpToolsDeps {
   return {
     harness: harness as unknown as Harness,
     homeDir: "/home/x",
+    model: { provider: "test-provider", modelId: "test-model" },
     ...(files !== undefined ? { files } : {}),
     now: () => 1700000000000,
     uuid: () => "job-uuid",

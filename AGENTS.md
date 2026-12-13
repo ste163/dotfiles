@@ -85,7 +85,7 @@ ordering prove nothing.
 
 ## Dev projects
 
-Three standalone TypeScript projects live here. All three are loaded live with no
+Two standalone TypeScript projects live here. Both are loaded live with no
 build step; "verification" (typecheck, lint, format, test) is the only thing
 that happens before code is considered done.
 
@@ -96,11 +96,6 @@ that happens before code is considered done.
   `@earendil-works/pi-durable`, run with `node --experimental-strip-types`,
   spawned by pi as an MCP stdio server (`.pi/mcp.json`). It is not a pi
   extension and is not bridged by install.sh.
-
-- `pi-durable/deep-task/`: a standalone durable deep-task runner built on
-  `@earendil-works/pi-durable` — unattended containerized build/experiment
-  jobs, spawned by pi as an MCP stdio server (`.pi/mcp.json`). Not a pi
-  extension; not bridged by install.sh.
 
 ## Subagent delegation
 

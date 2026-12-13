@@ -17,6 +17,7 @@ import type { Harness, Storage } from "@earendil-works/pi-durable";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { workerModelRef, type ResearcherConfig } from "./config.ts";
 import {
   durableDirPath,
   pidFilePath,
@@ -28,9 +29,6 @@ import { registerResearchTools } from "./mcp-tools.ts";
 import { pumpQueue } from "./queue.ts";
 import { setResearchLogger } from "./research.ts";
 import { createOllamaHttp, createWebApi, type FetchLike, type WebApi } from "./web.ts";
-
-/** How often a live researcher ticks the queue. */
-export const PUMP_MS = 15000;
 
 /** The process identity the worker-slot lease is written under, and liveness. */
 export interface ProcProbe {
@@ -46,6 +44,7 @@ export interface MkdirDeps {
 }
 
 export interface ProductionHarnessDeps {
+  config: ResearcherConfig;
   openStorage(dbPath: string): Promise<Storage>;
   /** Passed through to openHarness; production wires Harness.open (see entry.ts). */
   opener: HarnessOpener;
@@ -56,13 +55,13 @@ export type MainDepsBase = {
   proc: ProcProbe;
   dirs: MkdirDeps;
   homeDir: string;
+  config: ResearcherConfig;
   fetchFn: FetchLike;
   web?: WebApi;
   buildServer?: () => McpServer;
   transport?: StdioServerTransport;
   /** Injectable timer; tests drive the queue without real timers. */
   schedule?: Schedule;
-  pumpMs?: number;
 };
 
 export type MainDeps = MainDepsBase & {
@@ -85,7 +84,7 @@ export async function buildProductionHarness(
   deps: ProductionHarnessDeps,
 ): Promise<Harness> {
   const storage = await deps.openStorage(dbPath);
-  return deps.openHarnessFn({ storage, web, opener: deps.opener });
+  return deps.openHarnessFn({ storage, web, config: deps.config, opener: deps.opener });
 }
 
 /** setInterval, unref'd so the queue driver never keeps the process alive. */
@@ -98,8 +97,13 @@ export const defaultSchedule: Schedule = (fn, ms) => {
 export async function run(deps: MainDeps): Promise<void> {
   deps.dirs.mkdir(durableDirPath(deps.homeDir));
 
-  const web = deps.web ?? createWebApi(createOllamaHttp(deps.fetchFn));
+  const web = deps.web ??
+    createWebApi(createOllamaHttp(deps.fetchFn), {
+      baseUrl: deps.config.ollamaBaseUrl,
+      maxResults: deps.config.maxResults,
+    });
   const harness = await deps.buildHarness(web, researchDbPath(deps.homeDir));
+  const model = workerModelRef(deps.config);
   // No auto-resume of frozen jobs: a job interrupted by process death stays at
   // its checkpoint until pi's LLM calls research_resume. The queue driver only
   // ever arms the head of the FIFO.
@@ -107,6 +111,7 @@ export async function run(deps: MainDeps): Promise<void> {
     harness,
     selfPid: deps.proc.pid,
     probe: { now: () => Date.now(), isAlive: deps.proc.isAlive },
+    model,
   };
   const pump = async (): Promise<void> => {
     await pumpQueue(pumpDeps);
@@ -116,6 +121,7 @@ export async function run(deps: MainDeps): Promise<void> {
   registerResearchTools(server, {
     harness,
     homeDir: deps.homeDir,
+    model,
     selfPid: deps.proc.pid,
     isAlive: deps.proc.isAlive,
   });
@@ -131,7 +137,7 @@ export async function run(deps: MainDeps): Promise<void> {
   // Open the slot for this session's queue work right away, then keep the FIFO
   // draining on a timer for as long as this process lives.
   await pump();
-  const stop = (deps.schedule ?? defaultSchedule)(pump, deps.pumpMs ?? PUMP_MS);
+  const stop = (deps.schedule ?? defaultSchedule)(pump, deps.config.pumpMs);
 
   let closing = false;
   const shutdown = async (): Promise<void> => {
@@ -181,9 +187,15 @@ export function pidIsAlive(pid: number): boolean {
   }
 }
 
-export function productionDeps(homeDir: string, fs: MainFs, fetchFn: FetchLike): MainDepsBase {
+export function productionDeps(
+  homeDir: string,
+  fs: MainFs,
+  fetchFn: FetchLike,
+  config: ResearcherConfig,
+): MainDepsBase {
   return {
     homeDir,
+    config,
     fetchFn,
     proc: { pid: process.pid, isAlive: pidIsAlive },
     dirs: {

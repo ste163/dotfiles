@@ -1,4 +1,4 @@
-import type { Harness } from "@earendil-works/pi-durable";
+import type { Harness, ModelRef } from "@earendil-works/pi-durable";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { JobsDoc, ResearchJob, type JobsState, type ResearchMode } from "./research.ts";
@@ -20,7 +20,7 @@ import {
 interface FakeLog {
   roots: number;
   resumes: number;
-  created: { jobId: string; mode: ResearchMode }[];
+  created: { jobId: string; mode: ResearchMode; model: ModelRef }[];
   commits: number;
 }
 
@@ -54,8 +54,8 @@ function fakeHarness(
       await change({
         createTask: async (task: unknown, input: unknown) => {
           assert.equal(task, ResearchJob);
-          const parsed = input as { jobId: string; mode: ResearchMode };
-          log.created.push({ jobId: parsed.jobId, mode: parsed.mode });
+          const parsed = input as { jobId: string; mode: ResearchMode; model: ModelRef };
+          log.created.push({ jobId: parsed.jobId, mode: parsed.mode, model: parsed.model });
           return 7;
         },
         doc: async () => state,
@@ -75,6 +75,7 @@ const pumpDeps = (
   harness,
   selfPid: 4242,
   probe: { now: () => 1700000000000, isAlive: () => true },
+  model: { provider: "test-provider", modelId: "test-model" },
   ...overrides,
 });
 
@@ -165,7 +166,9 @@ test("pumpQueue claims the head: task, lease, queue pop, arm", async () => {
   assert.equal(state.lease?.pid, 4242);
   assert.equal(state.lease?.leasedAt, 1700000000000);
   assert.equal(state.jobs["first"]?.taskId, 7);
-  assert.deepEqual(log.created, [{ jobId: "first", mode: "light" }]);
+  assert.deepEqual(log.created, [
+    { jobId: "first", mode: "light", model: { provider: "test-provider", modelId: "test-model" } },
+  ]);
   assert.equal(log.roots, 1);
   assert.equal(log.resumes, 1);
 });

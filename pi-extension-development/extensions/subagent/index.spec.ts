@@ -113,6 +113,21 @@ test("extension registers the delegate tool", () => {
   assert.ok(tool.description.includes("reads stay local"));
 });
 
+test("the delegate tool's parameter schema is the JSON Schema the model sees", () => {
+  const tool = createDelegateTool(makeDeps());
+
+  assert.deepEqual(tool.parameters, {
+    type: "object",
+    properties: {
+      task: {
+        type: "string",
+        description: "The edit/write task to delegate, with the paths involved",
+      },
+    },
+    required: ["task"],
+  });
+});
+
 test("execute returns the subagent summary and details on success", async () => {
   const tool = createDelegateTool(makeDeps(() => {}));
   const result = await tool.execute(

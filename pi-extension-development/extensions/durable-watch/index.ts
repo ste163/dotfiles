@@ -2,8 +2,8 @@
  * durable-watch — session-scoped watcher for durable agent jobs.
  *
  * A session that submits a job owns it: the `tool_result` of a successful
- * submit (`task_submit` for deep-task, `research_submit` for the researcher)
- * hands the job UUID to this extension, and from then on the footer shows how
+ * submit (`research_submit`) hands the job UUID to this extension, and from
+ * then on the footer shows how
  * many of the session's jobs are still running, per agent, each with its
  * newest step number. A finished job is pushed to the session as a custom
  * message the moment the poll sees it: `pi.sendMessage` with `deliverAs:
@@ -32,7 +32,7 @@ const TERMINAL_STATUS = "terminal";
 /**
  * True when a tool result comes from any watched agent's submit tool, whether
  * the session calls it directly or through MCP, where the name carries an
- * `mcp__<server>__` prefix (e.g. `mcp__deep_task__task_submit`).
+ * `mcp__<server>__` prefix (e.g. `mcp__researcher__research_submit`).
  */
 export function isSubmitResult(
   toolName: string,

@@ -3,28 +3,36 @@ import type { Harness, Storage } from "@earendil-works/pi-durable";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { join } from "node:path";
+import type { ResearcherConfig } from "./config.ts";
 import {
-  BACKGROUND_TOKENS,
-  BASE_URL,
   buildRegistry,
   compactionSettings,
   durableDirPath,
   harnessSettings,
-  KEEP_RECENT_TOKENS,
-  MODEL_CONTEXT_WINDOW,
-  MODEL_ID,
-  MODEL_MAX_TOKENS,
   modelDefinition,
   modelProvider,
   openHarness,
   pidFilePath,
-  PROVIDER_ID,
   reportsDirPath,
-  RESERVE_TOKENS,
   researchDbPath,
   type HarnessOpener,
 } from "./harness.ts";
 import type { WebApi } from "./web.ts";
+
+/** Values are deliberately unlike any real machine's, so threading is visible. */
+const CONFIG: ResearcherConfig = {
+  baseUrl: "http://box.test:8080/v1",
+  providerId: "box",
+  modelId: "worker-1",
+  modelContextWindow: 65536,
+  modelMaxTokens: 4096,
+  ollamaBaseUrl: "http://ollama.test:11434",
+  reserveTokens: 13107,
+  keepRecentTokens: 5000,
+  backgroundTokens: 16384,
+  maxResults: 7,
+  pumpMs: 2500,
+};
 
 const fakeWeb: WebApi = {
   search: async () => [],
@@ -33,36 +41,36 @@ const fakeWeb: WebApi = {
 
 const fakeStorage = {} as unknown as Storage;
 
-test("modelDefinition carries the worker model catalog fields", () => {
-  const model = modelDefinition();
-  assert.equal(model.id, MODEL_ID);
-  assert.equal(model.provider, PROVIDER_ID);
+test("modelDefinition carries the configured model catalog fields", () => {
+  const model = modelDefinition(CONFIG);
+  assert.equal(model.id, "worker-1");
+  assert.equal(model.provider, "box");
   assert.equal(model.api, "openai-completions");
-  assert.equal(model.baseUrl, BASE_URL);
+  assert.equal(model.baseUrl, "http://box.test:8080/v1");
   assert.equal(model.reasoning, true);
-  assert.equal(model.contextWindow, MODEL_CONTEXT_WINDOW);
-  assert.equal(model.maxTokens, MODEL_MAX_TOKENS);
+  assert.equal(model.contextWindow, 65536);
+  assert.equal(model.maxTokens, 4096);
   assert.deepEqual(model.input, ["text"]);
   assert.equal(model.cost.input, 0);
 });
 
 test("modelDefinition honors a custom baseUrl", () => {
-  assert.equal(modelDefinition("http://other:1/v1").baseUrl, "http://other:1/v1");
+  assert.equal(modelDefinition(CONFIG, "http://other:1/v1").baseUrl, "http://other:1/v1");
 });
 
-test("modelProvider exposes the worker model", () => {
-  const provider = modelProvider();
-  assert.equal(provider.id, PROVIDER_ID);
-  assert.equal(provider.baseUrl, BASE_URL);
+test("modelProvider exposes the configured worker model", () => {
+  const provider = modelProvider(CONFIG);
+  assert.equal(provider.id, "box");
+  assert.equal(provider.baseUrl, "http://box.test:8080/v1");
   const models = provider.getModels();
   assert.equal(models.length, 1);
-  assert.equal(models[0]?.id, MODEL_ID);
+  assert.equal(models[0]?.id, "worker-1");
 });
 
 test("modelProvider resolves keyless auth for the local server", async () => {
   // Regression: auth resolved to {}, pi-ai reported "No API key for
   // provider", and every worker run died with model_error.
-  const provider = modelProvider();
+  const provider = modelProvider(CONFIG);
   const resolve = provider.auth?.apiKey?.resolve;
   assert.ok(resolve !== undefined);
   const result = await resolve({
@@ -70,24 +78,21 @@ test("modelProvider resolves keyless auth for the local server", async () => {
     signal: new AbortController().signal,
   });
   assert.equal(result?.auth.apiKey, "ollama");
-  assert.equal(result?.source, PROVIDER_ID);
+  assert.equal(result?.source, "box");
 });
 
-test("compactionSettings mirrors pi's 80% reserve with background start", () => {
-  const settings = compactionSettings();
+test("compactionSettings mirrors pi's reserve with background start from config", () => {
+  const settings = compactionSettings(CONFIG);
   assert.equal(settings.enabled, true);
-  assert.equal(settings.reserveTokens, RESERVE_TOKENS);
-  assert.equal(settings.keepRecentTokens, KEEP_RECENT_TOKENS);
-  assert.equal(settings.backgroundTokens, BACKGROUND_TOKENS);
-  const override = settings.modelOverrides?.[`${PROVIDER_ID}/${MODEL_ID}`];
-  assert.deepEqual(override, {
-    reserveTokens: RESERVE_TOKENS,
-    backgroundTokens: BACKGROUND_TOKENS,
-  });
+  assert.equal(settings.reserveTokens, 13107);
+  assert.equal(settings.keepRecentTokens, 5000);
+  assert.equal(settings.backgroundTokens, 16384);
+  const override = settings.modelOverrides?.["box/worker-1"];
+  assert.deepEqual(override, { reserveTokens: 13107, backgroundTokens: 16384 });
 });
 
 test("harnessSettings wraps the compaction policy", () => {
-  assert.deepEqual(harnessSettings().compaction, compactionSettings());
+  assert.deepEqual(harnessSettings(CONFIG).compaction, compactionSettings(CONFIG));
 });
 
 test("buildRegistry installs the research extension", () => {
@@ -114,13 +119,18 @@ test("openHarness builds models, registry, and settings and delegates to the ope
     opened = { storage, options, context };
     return { marker: "harness" } as unknown as Harness;
   };
-  const harness = await openHarness({ storage: fakeStorage, web: fakeWeb, opener });
+  const harness = await openHarness({
+    storage: fakeStorage,
+    web: fakeWeb,
+    config: CONFIG,
+    opener,
+  });
 
   assert.deepEqual(harness, { marker: "harness" } as unknown as Harness);
   assert.ok(opened !== undefined);
   assert.equal(opened.storage, fakeStorage);
   assert.equal(opened.context, BACKGROUND_CONTEXT);
-  assert.deepEqual(opened.options.settings, harnessSettings());
+  assert.deepEqual(opened.options.settings, harnessSettings(CONFIG));
   assert.ok(opened.options.models !== undefined);
   assert.ok(opened.options.registry !== undefined);
 });

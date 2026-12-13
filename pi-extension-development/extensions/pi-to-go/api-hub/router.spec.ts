@@ -103,7 +103,6 @@ interface TestResponse extends HubResponse {
 function testResponse(accepts = Number.POSITIVE_INFINITY): TestResponse {
   const endListeners: (() => void)[] = [];
   const drainListeners: (() => void)[] = [];
-  let written = 0;
   let accepted = 0;
   const res: TestResponse = {
     status: null,
@@ -122,7 +121,6 @@ function testResponse(accepts = Number.POSITIVE_INFINITY): TestResponse {
     write: (chunk) => {
       res.events.push("write");
       res.bodies.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-      written += 1;
       // A client that stops reading is a `write` that answers false : the
       // first `accepts` writes after each `drain` answer true, the rest false. A
       // refused write is still handed to the socket's buffer — Node buffers it and

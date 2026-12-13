@@ -12,7 +12,7 @@ export interface JobRow {
   jobId: string;
   /** tasks.status: pending, running, waiting, sleeping, completing, terminal. */
   status: string;
-  /** One-line job description: deep-task's brief, a research job's topic. */
+  /** One-line job description: the job's brief or topic. */
   brief: string;
   /** Count of this task's done submissions — the worker's step number. */
   step: number;
@@ -35,8 +35,8 @@ export interface DurableWatchDeps {
 }
 
 // Verified against the live agent databases by the orchestrator: a job is a
-// task whose kind is the agent's task name — stored JSON-encoded as "deep-task"
-// and "research.job" in the column, so both the quoted and the plain form are
+// task whose kind is the agent's task name — stored JSON-encoded as
+// "research.job" in the column, so both the quoted and the plain form are
 // matched. Its step count is the number of 'done' submissions on conversations
 // owned by the task's conversation. Queued research jobs have no task row yet
 // (they live in the researcher's own queue document), so they are not rows here.

@@ -10,7 +10,6 @@ import { UsageDoc } from "@earendil-works/pi-durable";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  DEFAULT_WORKER_MODEL,
   FindingsDoc,
   formatSearchResults,
   JobsDoc,
@@ -67,9 +66,9 @@ test("light passPrompt bounds the lookup and allows a second pass", () => {
   assert.ok(final.includes("write the report via record_report no matter what"));
 });
 
-test("workerAgent uses the default worker model and honors overrides", () => {
-  const agent = workerAgent();
-  assert.deepEqual(agent.model, DEFAULT_WORKER_MODEL);
+test("workerAgent uses the given model and honors overrides", () => {
+  const agent = workerAgent(MODEL);
+  assert.deepEqual(agent.model, MODEL);
   assert.equal(agent.instructions, WORKER_INSTRUCTIONS);
   // A durable research run is unbounded: a tool-round ceiling ends the run
   // `unanswered` with reason `turn_limit`, which fails the whole job.
@@ -141,10 +140,11 @@ test("search_web and fetch_page tools log their timing", async () => {
 
 const TASK_ID = 1 as unknown as TaskId<ResearchJobResult>;
 const WORKER_ID = 9 as unknown as ConversationId;
+const MODEL = { provider: "test-provider", modelId: "test-model" };
 const INPUT: ResearchJobInput = {
   jobId: "job",
   topic: "topic",
-  model: DEFAULT_WORKER_MODEL,
+  model: MODEL,
   mode: "deep",
 };
 

@@ -6,8 +6,7 @@
  * delegate; reads stay local. Not for pi-durable-style background jobs.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { SubagentDeps } from "./deps.ts";
 import { defaultDeps } from "./deps.ts";
 import { runSubagent, type RunResult } from "./runner.ts";
@@ -26,11 +25,16 @@ export function createDelegateTool(deps: SubagentDeps) {
     label: "Delegate",
     description:
       "Route a file-editing task to the box-model subagent (isolated pi process). Use ONLY when the user explicitly says to delegate this task and not write directly. All edit/write work for the task goes to the subagent; reads stay local. Returns the subagent's summary.",
-    parameters: Type.Object({
-      task: Type.String({
-        description: "The edit/write task to delegate, with the paths involved",
-      }),
-    }),
+    parameters: {
+      type: "object",
+      properties: {
+        task: {
+          type: "string",
+          description: "The edit/write task to delegate, with the paths involved",
+        },
+      },
+      required: ["task"],
+    } as const satisfies ToolDefinition["parameters"],
     async execute(
       _toolCallId: string,
       params: { task: string },

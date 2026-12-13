@@ -15,9 +15,8 @@
  */
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { ROOT_CONVERSATION_ID, type Harness, type TaskId } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, type Harness, type ModelRef, type TaskId } from "@earendil-works/pi-durable";
 import {
-  DEFAULT_WORKER_MODEL,
   JobsDoc,
   ResearchJob,
   researchLog,
@@ -50,6 +49,8 @@ export interface PumpDeps {
   harness: Harness;
   selfPid: number;
   probe: SlotProbe;
+  /** Worker model claimed jobs run on; comes from the loaded config. */
+  model: ModelRef;
 }
 
 export type PumpOutcome =
@@ -126,7 +127,7 @@ export async function pumpQueue(deps: PumpDeps): Promise<PumpOutcome> {
         }
         const created = await tx.createTask(
           ResearchJob,
-          { jobId: head, topic: entry.topic, model: DEFAULT_WORKER_MODEL, mode: entry.mode },
+          { jobId: head, topic: entry.topic, model: deps.model, mode: entry.mode },
           {
             ownership: { kind: "conversation" },
             conversationId: ROOT_CONVERSATION_ID,
