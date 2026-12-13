@@ -115,6 +115,10 @@ at `$PI_EXTENSIONS_DIR` (default `~/Github/pi-extensions`).
 
 `install.sh` links every directory under `$PI_EXTENSIONS_DIR/packages/` into
 `.pi/extensions/`, and that directory's own link carries them through to pi.
+The repository path is the optional first argument, else `$PI_EXTENSIONS_DIR`,
+else `~/Github/pi-extensions`. A path named either way must be the repository;
+an absent default leaves the extension links out, and install.sh says so at the
+end of its report.
 
 ## neovim
 

@@ -94,15 +94,29 @@ link_entry "$DOTFILES/.pi-lens/config.json" "$HOME/.pi-lens/config.json" "file"
 # link carries both kinds of content through.
 #
 # Where that repository lives is the one machine-specific value this script needs.
-# It is read from the environment and never stored here.
+# It comes from the first argument, else the environment, else the default location,
+# and is never stored here. A named path must be real; an absent default means the
+# machine has no extensions repository, so that step is skipped and reported.
+PI_EXTENSIONS_EXPLICIT=0
+PI_EXTENSIONS_SKIPPED=0
+
+if [ -n "${1:-}" ]; then
+  PI_EXTENSIONS_DIR="$1"
+  PI_EXTENSIONS_EXPLICIT=1
+elif [ -n "${PI_EXTENSIONS_DIR:-}" ]; then
+  PI_EXTENSIONS_EXPLICIT=1
+fi
 PI_EXTENSIONS_DIR="${PI_EXTENSIONS_DIR:-$HOME/Github/pi-extensions}"
 
 if [ ! -d "$PI_EXTENSIONS_DIR/packages" ]; then
-  echo "Error: PI_EXTENSIONS_DIR does not look like the extensions repository." >&2
-  echo "  PI_EXTENSIONS_DIR=$PI_EXTENSIONS_DIR" >&2
-  echo "  expected: \$PI_EXTENSIONS_DIR/packages/<extension>/" >&2
-  echo "  clone the repository there, or set PI_EXTENSIONS_DIR to its location." >&2
-  exit 1
+  if [ "$PI_EXTENSIONS_EXPLICIT" -eq 1 ]; then
+    echo "Error: PI_EXTENSIONS_DIR does not look like the extensions repository." >&2
+    echo "  PI_EXTENSIONS_DIR=$PI_EXTENSIONS_DIR" >&2
+    echo "  expected: \$PI_EXTENSIONS_DIR/packages/<extension>/" >&2
+    echo "  clone the repository there, or set PI_EXTENSIONS_DIR to its location." >&2
+    exit 1
+  fi
+  PI_EXTENSIONS_SKIPPED=1
 fi
 
 # Remove links left behind by the previous layout: a link whose target is gone, or
@@ -117,11 +131,13 @@ for existing in "$PI_SRC/extensions"/*; do
   fi
 done
 
-for pkg in "$PI_EXTENSIONS_DIR"/packages/*/; do
-  [ -d "$pkg" ] || continue
-  ext_name="$(basename "$pkg")"
-  link_entry "$PI_EXTENSIONS_DIR/packages/$ext_name" "$PI_SRC/extensions/$ext_name" "dir"
-done
+if [ "$PI_EXTENSIONS_SKIPPED" -eq 0 ]; then
+  for pkg in "$PI_EXTENSIONS_DIR"/packages/*/; do
+    [ -d "$pkg" ] || continue
+    ext_name="$(basename "$pkg")"
+    link_entry "$PI_EXTENSIONS_DIR/packages/$ext_name" "$PI_SRC/extensions/$ext_name" "dir"
+  done
+fi
 
 echo ""
 echo "Action required: add the following line to your ~/.zshrc (if not already present)."
@@ -173,16 +189,27 @@ done
 
 check_link "$HOME/.pi-lens/config.json" "$DOTFILES/.pi-lens/config.json"
 
-for pkg in "$PI_EXTENSIONS_DIR"/packages/*/; do
-  [ -d "$pkg" ] || continue
-  ext_name="$(basename "$pkg")"
-  check_link "$PI_SRC/extensions/$ext_name" "$PI_EXTENSIONS_DIR/packages/$ext_name"
-done
+if [ "$PI_EXTENSIONS_SKIPPED" -eq 0 ]; then
+  for pkg in "$PI_EXTENSIONS_DIR"/packages/*/; do
+    [ -d "$pkg" ] || continue
+    ext_name="$(basename "$pkg")"
+    check_link "$PI_SRC/extensions/$ext_name" "$PI_EXTENSIONS_DIR/packages/$ext_name"
+  done
+fi
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then
   echo "All $PASS symlinks OK."
 else
   echo "$PASS passed, $FAIL failed. Review the errors above."
+fi
+
+if [ "$PI_EXTENSIONS_SKIPPED" -eq 1 ]; then
+  echo ""
+  echo "Note: no pi-extensions repository at $PI_EXTENSIONS_DIR."
+  echo "      Extensions were not symlinked."
+fi
+
+if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
