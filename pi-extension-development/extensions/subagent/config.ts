@@ -1,13 +1,15 @@
 /**
  * Subagent wiring, read from pi's `subagent` settings namespace.
  *
- * `pi.getSettings()` returns the effective settings with global and project
- * merged, so this module never touches the environment or the filesystem.
- * The namespace is the one pi's own codemode extension uses. Every key is
- * required and unknown keys are refused: there are no defaults to hide a
- * setting nobody chose, so an unconfigured or misspelled namespace stops the
- * extension loading with a ConfigError naming the key.
+ * The settings file is read at load, not through `pi.getSettings()`: pi rejects
+ * every action method until loading finishes, and a factory that throws fails
+ * the load loudly. Every key is required and unknown keys are refused, so
+ * there are no defaults to hide a setting nobody chose.
  */
+
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export interface SubagentConfig {
   /** `provider/model` string passed to the subagent pi's --model flag. */
@@ -95,6 +97,50 @@ export function readConfig(settings: unknown): SubagentConfig {
   // rather than reaching the runner.
   const namespace = (settings as Record<string, unknown>)[SETTINGS_KEY];
   return readNamespace(namespace);
+}
+
+/**
+ * Where pi keeps its settings file. `PI_CODING_AGENT_DIR` overrides the config
+ * directory (docs/environment-variables.md); the default is `~/.pi/agent`.
+ */
+export function settingsFilePath(env: Record<string, string | undefined> = process.env): string {
+  const dir = env["PI_CODING_AGENT_DIR"] ?? join(homedir(), ".pi", "agent");
+  return join(dir, "settings.json");
+}
+
+/** Reads the settings file; injected so specs never touch disk. */
+export interface ConfigFs {
+  readFileSync(path: string, encoding: "utf8"): string;
+}
+
+export const defaultConfigFs: ConfigFs = {
+  readFileSync: (path: string, encoding: "utf8") => readFileSync(path, encoding),
+};
+
+/**
+ * Load and validate the namespace from pi's settings file at extension load.
+ * The cost, documented on purpose: only the user-level file is read, so
+ * project-level overrides do not apply to this namespace.
+ */
+export function loadConfig(
+  path: string = settingsFilePath(),
+  fs: ConfigFs = defaultConfigFs,
+): SubagentConfig {
+  let text: string;
+  try {
+    text = fs.readFileSync(path, "utf8");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(`subagent: cannot read ${path} (${reason})`, SETTINGS_KEY, path);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(`subagent: ${path} is not valid JSON (${reason})`, SETTINGS_KEY, path);
+  }
+  return readConfig(parsed);
 }
 
 function readNamespace(raw: unknown): SubagentConfig {

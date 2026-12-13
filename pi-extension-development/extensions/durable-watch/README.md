@@ -61,10 +61,12 @@ or unreadable database is skipped, and no poll failure reaches the session.
 
 ## Configuration
 
-Resolved at `session_start`, from the `durable-watch` namespace in
-`settings.json` via `pi.getSettings()`. It cannot be read at load: pi rejects
-action methods such as `getSettings()` while the extension factory runs. A bad
-or absent namespace throws from that handler, before the first poll.
+Resolved at extension load from the `durable-watch` namespace in pi's settings
+file. It is not read through `pi.getSettings()`: pi rejects action methods
+while the extension factory runs, and a factory throw fails the load loudly.
+The path is `PI_CODING_AGENT_DIR/settings.json` (default
+`~/.pi/agent/settings.json`), so only the user-level file is read and
+project-level overrides do not apply to this namespace.
 
 ```json
 { "durable-watch": { "dbPath": "~/.pi/agent/durable/research.sqlite" } }

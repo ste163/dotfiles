@@ -31,11 +31,13 @@ process.
 
 ## Configuration
 
-Resolved on the first `delegate` call, from the `subagent` namespace in
-`settings.json` via `pi.getSettings()`. It cannot be read at load: pi rejects
-action methods such as `getSettings()` while the extension factory runs
-("Extension runtime not initialized"). A bad namespace therefore surfaces as
-that call's error.
+Resolved at extension load from the `subagent` namespace in pi's settings file.
+It is not read through `pi.getSettings()`: pi rejects action methods while the
+extension factory runs, and a factory throw fails the load loudly, so a bad
+namespace stops `delegate` existing rather than failing later. The path is
+`PI_CODING_AGENT_DIR/settings.json` (default `~/.pi/agent/settings.json`), so
+only the user-level file is read and project-level overrides do not apply to
+this namespace.
 
 ```json
 {

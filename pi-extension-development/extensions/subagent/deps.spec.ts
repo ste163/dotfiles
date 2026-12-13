@@ -109,17 +109,15 @@ test("makeProbe defaults to the real TCP connector", () => {
   assert.equal(typeof makeProbe(), "function");
 });
 
-test("makeDefaultDeps reads the settings namespace and the given cwd", () => {
+test("makeDefaultDeps carries the config and the given cwd", () => {
   const deps = makeDefaultDeps(
     {
-      subagent: {
-        model: "steambox/swift-1.5-iq3_xxs",
-        outputCap: 50 * 1024,
-        timeoutMs: 600000,
-        probeHost: "steamdeck.local",
-        probePort: 11434,
-        probeTimeoutMs: 5000,
-      },
+      model: "steambox/swift-1.5-iq3_xxs",
+      outputCap: 50 * 1024,
+      timeoutMs: 600000,
+      probeHost: "steamdeck.local",
+      probePort: 11434,
+      probeTimeoutMs: 5000,
     },
     "/work/one",
   );
@@ -129,30 +127,6 @@ test("makeDefaultDeps reads the settings namespace and the given cwd", () => {
   assert.equal(deps.cwd, "/work/one");
   assert.equal(typeof deps.spawnProcess, "function");
   assert.equal(typeof deps.probe, "function");
-});
-
-test("makeDefaultDeps refuses a bad namespace instead of registering a tool", () => {
-  assert.throws(
-    () =>
-      makeDefaultDeps(
-        {
-          subagent: {
-            model: "m",
-            outputCap: 1,
-            timeoutMs: 0,
-            probeHost: "",
-            probePort: "8080",
-            probeTimeoutMs: 1,
-          },
-        },
-        "/work",
-      ),
-    /probePort must be an integer/,
-  );
-});
-
-test("makeDefaultDeps refuses an unconfigured namespace", () => {
-  assert.throws(() => makeDefaultDeps({}, "/work"), /missing the subagent namespace/);
 });
 
 test("spawn wrapper calls spawn with the worker stdio and cwd", () => {

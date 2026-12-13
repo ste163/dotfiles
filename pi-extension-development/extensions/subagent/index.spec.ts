@@ -3,6 +3,16 @@ import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentDeps, SpawnedProcess } from "./deps.ts";
 import createExtension, { createDelegateTool, type DelegateDetails } from "./index.ts";
+import { loadConfig, type ConfigFs } from "./config.ts";
+
+/** A settings file whose contents the factory reads at load. */
+const settingsFs = (settings: unknown): ConfigFs => ({
+  readFileSync: () => JSON.stringify(settings),
+});
+
+/** Run the factory against a synthetic settings file. */
+const createExtensionWith = (pi: ExtensionAPI, namespace: unknown): void =>
+  createExtension(pi, () => loadConfig("/cfg/settings.json", settingsFs({ subagent: namespace })));
 
 /** Deps config the tool tests run with; unrelated to the settings defaults. */
 const CONFIG = {
@@ -106,9 +116,8 @@ test("extension registers the delegate tool", () => {
     registerTool: (tool: unknown) => {
       registered.push(tool);
     },
-    getSettings: () => ({ subagent: CONFIG }),
   } as unknown as ExtensionAPI;
-  createExtension(pi);
+  createExtensionWith(pi, CONFIG);
 
   assert.equal(registered.length, 1);
   const tool = registered[0] as { name: string; description: string };
@@ -117,41 +126,22 @@ test("extension registers the delegate tool", () => {
   assert.ok(tool.description.includes("reads stay local"));
 });
 
-test("a bad settings namespace fails the first delegate call loudly", async () => {
-  const registered: unknown[] = [];
+test("a bad settings namespace fails the load loudly", () => {
   const pi = {
-    registerTool: (tool: unknown) => {
-      registered.push(tool);
+    registerTool: () => {
+      throw new Error("must not register a tool on bad settings");
     },
-    getSettings: () => ({ subagent: { ...CONFIG, probePort: "8080" } }),
   } as unknown as ExtensionAPI;
-  // Registering must succeed: pi rejects getSettings() while the factory runs.
-  createExtension(pi);
-  const tool = registered[0] as {
-    execute(id: string, params: { task: string }, signal: AbortSignal): Promise<unknown>;
-  };
-  await assert.rejects(
-    tool.execute("call-1", { task: "task" }, new AbortController().signal),
-    /subagent\.probePort must be an integer/,
-  );
+  assert.throws(() => createExtensionWith(pi, { ...CONFIG, probePort: "8080" }), /probePort/);
 });
 
-test("an unconfigured subagent fails the first delegate call loudly", async () => {
-  const registered: unknown[] = [];
+test("an unconfigured subagent fails the load loudly", () => {
   const pi = {
-    registerTool: (tool: unknown) => {
-      registered.push(tool);
+    registerTool: () => {
+      throw new Error("must not register a tool without settings");
     },
-    getSettings: () => ({}),
   } as unknown as ExtensionAPI;
-  createExtension(pi);
-  const tool = registered[0] as {
-    execute(id: string, params: { task: string }, signal: AbortSignal): Promise<unknown>;
-  };
-  await assert.rejects(
-    tool.execute("call-1", { task: "task" }, new AbortController().signal),
-    /missing the subagent namespace/,
-  );
+  assert.throws(() => createExtensionWith(pi, undefined), /missing the subagent namespace/);
 });
 
 test("the delegate tool's parameter schema is the JSON Schema the model sees", () => {

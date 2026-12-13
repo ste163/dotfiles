@@ -9,6 +9,7 @@
  * interval, status key, and tool names are product constants, not config.
  */
 
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -97,6 +98,54 @@ export function readConfig(settings: unknown): DurableWatchConfig {
     throw new ConfigError(`${SETTINGS_KEY}.dbPath must not be empty`, "dbPath");
   }
   return { dbPath };
+}
+
+/**
+ * Where pi keeps its settings file. `PI_CODING_AGENT_DIR` overrides the config
+ * directory (docs/environment-variables.md); the default is `~/.pi/agent`.
+ */
+export function settingsFilePath(env: Record<string, string | undefined> = process.env): string {
+  const dir = env["PI_CODING_AGENT_DIR"] ?? join(homedir(), ".pi", "agent");
+  return join(dir, "settings.json");
+}
+
+/** Reads the settings file; injected so specs never touch disk. */
+export interface ConfigFs {
+  readFileSync(path: string, encoding: "utf8"): string;
+}
+
+export const defaultConfigFs: ConfigFs = {
+  readFileSync: (path: string, encoding: "utf8") => readFileSync(path, encoding),
+};
+
+/**
+ * Load and validate the namespace from pi's settings file at extension load,
+ * where the factory can throw and fail the load loudly. Only the user-level
+ * file is read, so project-level overrides do not apply to this namespace.
+ */
+export function loadConfig(
+  path: string = settingsFilePath(),
+  fs: ConfigFs = defaultConfigFs,
+): DurableWatchConfig {
+  let text: string;
+  try {
+    text = fs.readFileSync(path, "utf8");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(`durable-watch: cannot read ${path} (${reason})`, SETTINGS_KEY, path);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(
+      `durable-watch: ${path} is not valid JSON (${reason})`,
+      SETTINGS_KEY,
+      path,
+    );
+  }
+  return readConfig(parsed);
 }
 
 /** The agents the watcher polls, built per load from config. */

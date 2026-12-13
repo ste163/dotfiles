@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
-import { agentsFor, SETTINGS_KEY } from "./config.ts";
+import { agentsFor } from "./config.ts";
 import type { DurableWatchDeps } from "./deps.ts";
 import {
   type AgentCounts,
@@ -30,7 +30,6 @@ interface FakePi {
   sentOptions: { triggerTurn?: boolean; deliverAs?: string }[];
   statusCalls: { key: string; text: string | undefined }[];
   on(event: string, handler: Handler): void;
-  getSettings(): unknown;
   sendMessage(
     message: { customType: string; content: string; display: boolean },
     options: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
@@ -41,6 +40,9 @@ interface FakePi {
 const DB_PATH = "/db/research.sqlite";
 
 const WATCH_AGENTS = agentsFor({ dbPath: DB_PATH });
+
+/** The namespace the factory reads at load; no spec touches the real file. */
+const watchConfigFor = () => ({ dbPath: DB_PATH });
 
 const createFakePi = (): FakePi => {
   const registered: string[] = [];
@@ -62,7 +64,6 @@ const createFakePi = (): FakePi => {
       registered.push(event);
       (handlers as Record<string, Handler>)[event] = handler;
     },
-    getSettings: () => ({ [SETTINGS_KEY]: { dbPath: DB_PATH } }),
     sendMessage(message, options) {
       sent.push(message);
       sentOptions.push(options);
@@ -128,7 +129,7 @@ const row = (jobId: string, status: string, brief: string, step: number): JobRow
 
 /** Start the extension and drive its first poll. */
 const start = async (deps: DurableWatchDeps, pi: FakePi, ctx = createCtx(pi)): Promise<void> => {
-  durableWatchExtension(deps)(pi as unknown as Pi);
+  durableWatchExtension(deps, watchConfigFor)(pi as unknown as Pi);
   await pi.handlers.session_start?.({} as never, ctx as never);
   await settle();
 };
@@ -152,11 +153,13 @@ test("the extension reads its database path from the settings namespace", async 
   assert.deepEqual(paths, [DB_PATH]);
 });
 
-test("an unconfigured watcher fails loudly at session_start instead of polling nothing", async () => {
-  const pi = { ...createFakePi(), getSettings: () => ({}) };
-  durableWatchExtension(createFakeDeps())(pi as unknown as Pi);
-  await assert.rejects(
-    async () => pi.handlers.session_start?.({} as never, createCtx(pi) as never),
+test("an unconfigured watcher fails the load loudly instead of polling nothing", () => {
+  const pi = createFakePi();
+  assert.throws(
+    () =>
+      durableWatchExtension(createFakeDeps(), () => {
+        throw new Error("settings.json is missing the durable-watch namespace");
+      })(pi as unknown as Pi),
     /missing the durable-watch namespace/,
   );
 });

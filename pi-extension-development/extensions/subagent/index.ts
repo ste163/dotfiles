@@ -7,6 +7,7 @@
  */
 
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "./config.ts";
 import { makeDefaultDeps, type SubagentDeps } from "./deps.ts";
 import { runSubagent, type RunResult } from "./runner.ts";
 
@@ -18,11 +19,7 @@ function failureText(result: RunResult): string {
   return result.errorMessage ?? `Subagent ${result.status} with no output.`;
 }
 
-export function createDelegateTool(deps: SubagentDeps | (() => SubagentDeps)) {
-  // Deps may be given directly (tests) or as a resolver: pi forbids action
-  // methods such as getSettings() while the extension factory runs, so the
-  // production path resolves its config on the first tool call instead.
-  const resolveDeps = typeof deps === "function" ? deps : () => deps;
+export function createDelegateTool(deps: SubagentDeps) {
   return {
     name: "delegate",
     label: "Delegate",
@@ -43,8 +40,7 @@ export function createDelegateTool(deps: SubagentDeps | (() => SubagentDeps)) {
       params: { task: string },
       signal: AbortSignal,
     ): Promise<{ content: { type: "text"; text: string }[]; details: DelegateDetails }> {
-      const resolved = resolveDeps();
-      const result = await runSubagent(params.task, resolved, signal);
+      const result = await runSubagent(params.task, deps, signal);
       const text =
         result.status === "completed"
           ? result.summary || "(subagent completed with no output)"
@@ -54,16 +50,9 @@ export function createDelegateTool(deps: SubagentDeps | (() => SubagentDeps)) {
   };
 }
 
-export default function (pi: ExtensionAPI): void {
-  // Settings are resolved on the first tool call: pi's runtime rejects action
-  // methods like getSettings() during extension loading. A bad or absent
-  // namespace still fails loudly, as the tool call's error, and is not retried
-  // with guessed values.
-  let deps: SubagentDeps | undefined;
-  pi.registerTool(
-    createDelegateTool(() => {
-      deps ??= makeDefaultDeps(pi.getSettings(), process.cwd());
-      return deps;
-    }),
-  );
+export default function (pi: ExtensionAPI, loadConfigFn: typeof loadConfig = loadConfig): void {
+  // Read at load: pi rejects action methods such as getSettings() until loading
+  // finishes, and a factory that throws fails the load loudly. The loader is a
+  // parameter so specs never read the real settings file.
+  pi.registerTool(createDelegateTool(makeDefaultDeps(loadConfigFn(), process.cwd())));
 }

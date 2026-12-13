@@ -6,7 +6,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { createConnection } from "node:net";
 import { fileURLToPath } from "node:url";
-import { readConfig, type SubagentConfig } from "./config.ts";
+import { type SubagentConfig } from "./config.ts";
 
 export interface SpawnedProcess {
   onStdout(callback: (chunk: string) => void): void;
@@ -140,17 +140,15 @@ export interface SubagentDeps {
 }
 
 /**
- * Production deps for one extension load. Config comes from the settings
- * namespace the extension already read, and `cwd` is resolved per load rather
- * than frozen at module import, so a session that changes directory is honored.
- * Throws ConfigError on a bad namespace, which stops the extension loading.
+ * Production deps for one extension load. The config is already validated by
+ * loadConfig; `cwd` is resolved per load rather than frozen at module import.
  */
-export function makeDefaultDeps(settingsValue: unknown, cwd: string): SubagentDeps {
+export function makeDefaultDeps(config: SubagentConfig, cwd: string): SubagentDeps {
   return {
     spawnProcess: wrapNodeSpawn(),
     probe: makeProbe(),
     cwd,
     workerPromptPath: fileURLToPath(new URL("./worker.md", import.meta.url)),
-    config: readConfig(settingsValue),
+    config,
   };
 }

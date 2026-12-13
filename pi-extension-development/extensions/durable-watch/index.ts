@@ -19,8 +19,8 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import {
   agentsFor,
   isSubmitTool,
+  loadConfig,
   POLL_MS,
-  readConfig,
   reportToolName,
   STATUS_KEY,
   type AgentDescriptor,
@@ -68,13 +68,13 @@ interface WatchState {
   /** Latest handler context: the only place the footer UI is reachable from. */
   ctx: ExtensionContext | undefined;
   /**
-   * Agents this session watches. Empty until session_start, because pi forbids
-   * action methods such as getSettings() while the extension factory runs.
+   * Agents this session watches, resolved at load because pi rejects action
+   * methods such as getSettings() while the extension factory runs.
    */
   agents: readonly AgentDescriptor[];
 }
 
-const createSessionState = (): WatchState => ({
+const createSessionState = (agents: readonly AgentDescriptor[]): WatchState => ({
   owned: new Set<string>(),
   announced: new Set<string>(),
   delivered: new Set<string>(),
@@ -82,7 +82,7 @@ const createSessionState = (): WatchState => ({
   active: new Map<string, Map<string, JobRow>>(),
   timer: undefined,
   ctx: undefined,
-  agents: [],
+  agents,
 });
 
 /** First job UUID in a tool result's text content, if any. */
@@ -178,20 +178,12 @@ const pollAgent = async (deps: DurableWatchDeps, agent: AgentDescriptor): Promis
 };
 
 export const durableWatchExtension =
-  (deps: DurableWatchDeps = DEFAULT_DEPS) =>
+  (deps: DurableWatchDeps = DEFAULT_DEPS, loadConfigFn: typeof loadConfig = loadConfig) =>
   (pi: ExtensionAPI): void => {
-    const state = createSessionState();
-
-    /**
-     * Resolve config once the runtime exists. pi rejects action methods such as
-     * getSettings() during extension loading, so this runs in session_start,
-     * before the first poll: a bad or absent namespace throws there and pi
-     * reports it, instead of the watcher polling a database nobody configured.
-     */
-    const configure = (): void => {
-      if (state.agents.length > 0) return;
-      state.agents = agentsFor(readConfig(pi.getSettings()));
-    };
+    // Read at load: pi rejects action methods such as getSettings() until
+    // loading finishes, and a factory throw fails the load loudly. The loader
+    // is a parameter so specs never read the real settings file.
+    const state = createSessionState(agentsFor(loadConfigFn()));
 
     /** Read every agent database once, then refresh the footer. Never throws. */
     const poll = async (): Promise<void> => {
@@ -251,7 +243,6 @@ export const durableWatchExtension =
 
     pi.on("session_start", (_event, ctx) => {
       state.ctx = ctx;
-      configure();
       state.timer = deps.makeInterval(() => void poll(), POLL_MS);
       void poll();
     });

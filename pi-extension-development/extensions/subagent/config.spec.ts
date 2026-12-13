@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, readConfig, SETTINGS_KEY } from "./config.ts";
+import {
+  ConfigError,
+  loadConfig,
+  readConfig,
+  SETTINGS_KEY,
+  settingsFilePath,
+  type ConfigFs,
+} from "./config.ts";
 
 /** A complete, valid namespace. Values are not the ones this machine uses. */
 const NAMESPACE = {
@@ -126,4 +133,34 @@ test("ConfigError names the key it was given, and carries no path for settings",
   assert.equal(withKey.key, "probePort");
   assert.equal(withKey.path, undefined);
   assert.equal(new ConfigError("boom").key, undefined);
+});
+
+const fakeFs = (files: Record<string, string>): ConfigFs => ({
+  readFileSync: (path: string) => {
+    const text = files[path];
+    if (text === undefined) throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+    return text;
+  },
+});
+
+test("settingsFilePath honors PI_CODING_AGENT_DIR and defaults to the agent dir", () => {
+  assert.equal(settingsFilePath({ PI_CODING_AGENT_DIR: "/cfg" }), "/cfg/settings.json");
+  assert.ok(settingsFilePath({}).endsWith("/.pi/agent/settings.json"));
+});
+
+test("loadConfig reads the namespace out of the settings file", () => {
+  const path = "/cfg/settings.json";
+  const text = JSON.stringify({ theme: "x", [SETTINGS_KEY]: NAMESPACE });
+  assert.deepEqual(loadConfig(path, fakeFs({ [path]: text })), NAMESPACE);
+});
+
+test("loadConfig names the file when it cannot be read", () => {
+  assert.throws(() => loadConfig("/nope/settings.json", fakeFs({})), /cannot read \/nope/);
+});
+
+test("loadConfig refuses a settings file that is not JSON", () => {
+  assert.throws(
+    () => loadConfig("/cfg/settings.json", fakeFs({ "/cfg/settings.json": "{" })),
+    /is not valid JSON/,
+  );
 });
