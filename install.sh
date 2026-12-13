@@ -66,13 +66,10 @@ mkdir -p "$PI_DST"
 
 PI_ITEMS=(
   "settings.json:file"
-  "keybindings.json:file"
   "APPEND_SYSTEM.md:file"
   "models.json:file"
   "mcp.json:file"
-  "agents:dir"
   "skills:dir"
-  "prompts:dir"
   "themes:dir"
   "extensions:dir"
 )
@@ -89,24 +86,42 @@ done
 # config file .pi-lens.json) so pi-lens never mistakes it for a project config.
 link_entry "$DOTFILES/.pi-lens/config.json" "$HOME/.pi-lens/config.json" "file"
 
-# --- Dev extensions (pi-extension-development/extensions/* -> .pi/extensions/*) ---
-# Our hand-written extensions live in pi-extension-development/ (its own TS project
-# with package.json/tsconfig/tests - see that dir's README). .pi/extensions/ itself
-# stays a real, tracked directory because packages like pi-permission-system also
-# store real state there (config.json tracked, logs/ gitignored) alongside our own
-# extensions. So each dev extension gets its own symlink placed inside .pi/extensions/,
-# and the whole-dir symlink above (.pi/extensions -> ~/.pi/agent/extensions) carries
-# both kinds of content through automatically. Adding a new extension under
-# pi-extension-development/extensions/ requires rerunning install.sh once so its
-# symlink gets created here.
-DEV_EXTENSIONS_SRC="$DOTFILES/pi-extension-development/extensions"
-if [ -d "$DEV_EXTENSIONS_SRC" ]; then
-  for dev_ext in "$DEV_EXTENSIONS_SRC"/*/; do
-    [ -d "$dev_ext" ] || continue
-    ext_name="$(basename "$dev_ext")"
-    link_entry "$DEV_EXTENSIONS_SRC/$ext_name" "$PI_SRC/extensions/$ext_name" "dir"
-  done
+# --- Extensions (packages in the extensions repository -> .pi/extensions/*) ---
+# Extension code lives in its own repository. .pi/extensions/ here stays a real,
+# tracked directory, because installed packages such as pi-permission-system keep
+# real state there, and it is linked as a whole to ~/.pi/agent/extensions. So each
+# extension package gets its own symlink placed inside it, and that whole-directory
+# link carries both kinds of content through.
+#
+# Where that repository lives is the one machine-specific value this script needs.
+# It is read from the environment and never stored here.
+PI_EXTENSIONS_DIR="${PI_EXTENSIONS_DIR:-$HOME/Github/pi-extensions}"
+
+if [ ! -d "$PI_EXTENSIONS_DIR/packages" ]; then
+  echo "Error: PI_EXTENSIONS_DIR does not look like the extensions repository." >&2
+  echo "  PI_EXTENSIONS_DIR=$PI_EXTENSIONS_DIR" >&2
+  echo "  expected: \$PI_EXTENSIONS_DIR/packages/<extension>/" >&2
+  echo "  clone the repository there, or set PI_EXTENSIONS_DIR to its location." >&2
+  exit 1
 fi
+
+# Remove links left behind by the previous layout: a link whose target is gone, or
+# one that points into the project directory this repository used to hold.
+PREVIOUS_EXTENSIONS_SRC="$DOTFILES/pi-extension-development/extensions"
+for existing in "$PI_SRC/extensions"/*; do
+  [ -L "$existing" ] || continue
+  target="$(readlink "$existing" || echo "")"
+  if [ ! -e "$existing" ] || [ "${target#"$PREVIOUS_EXTENSIONS_SRC"}" != "$target" ]; then
+    rm "$existing"
+    echo "Removed stale link: $existing -> $target"
+  fi
+done
+
+for pkg in "$PI_EXTENSIONS_DIR"/packages/*/; do
+  [ -d "$pkg" ] || continue
+  ext_name="$(basename "$pkg")"
+  link_entry "$PI_EXTENSIONS_DIR/packages/$ext_name" "$PI_SRC/extensions/$ext_name" "dir"
+done
 
 echo ""
 echo "Action required: add the following line to your ~/.zshrc (if not already present)."
@@ -158,13 +173,11 @@ done
 
 check_link "$HOME/.pi-lens/config.json" "$DOTFILES/.pi-lens/config.json"
 
-if [ -d "$DEV_EXTENSIONS_SRC" ]; then
-  for dev_ext in "$DEV_EXTENSIONS_SRC"/*/; do
-    [ -d "$dev_ext" ] || continue
-    ext_name="$(basename "$dev_ext")"
-    check_link "$PI_SRC/extensions/$ext_name" "$DEV_EXTENSIONS_SRC/$ext_name"
-  done
-fi
+for pkg in "$PI_EXTENSIONS_DIR"/packages/*/; do
+  [ -d "$pkg" ] || continue
+  ext_name="$(basename "$pkg")"
+  check_link "$PI_SRC/extensions/$ext_name" "$PI_EXTENSIONS_DIR/packages/$ext_name"
+done
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then
