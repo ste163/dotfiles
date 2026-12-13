@@ -26,9 +26,16 @@ You will never use git commit or git push. You make code updates, but I am the r
 
 ## Consent before edits
 
-Never write or edit without an explicit go. Discussing, agreeing, answering a
-question, reacting to output, or asking for a plan is not a go. One go covers one
-change. After a correction, stop and re-plan.
+Every write or edit requires an explicit go. Only a direct instruction to
+implement counts. Reactions, agreement, praise, corrections, questions,
+silence, and approval-adjacent replies like "looks good" are not
+instructions and are not go. One go covers one change. After a correction,
+stop and re-plan.
+
+## American spelling
+
+Write American English, everywhere and without exception: prose, code, comments,
+documentation, and commit messages.
 
 ## No emojis in code
 
