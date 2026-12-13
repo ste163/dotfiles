@@ -22,7 +22,7 @@ process.
 
 ## Bounds
 
-- `SUBAGENT_TIMEOUT_MS` — hard per-task deadline, default 1 hour. Past
+- `subagent.timeoutMs` — hard per-task deadline, default 1 hour. Past
   it the subagent is killed and the tool returns a failed result with the
   partial summary. A runaway task can never hold the model indefinitely.
 - Before spawning, the runner probes the model host with an IPv4 TCP connect.
@@ -31,13 +31,33 @@ process.
 
 ## Configuration
 
-Env-driven, read at load time:
+Read once per extension load from the `subagent` namespace in `settings.json`
+via `pi.getSettings()`, which merges global and project settings. Same shape
+pi's own `codemode` extension uses: an optional namespace, defaults in code.
 
-- `SUBAGENT_MODEL` — `provider/model` for the subagent pi, default
-  `steambox/swift-1.5-iq3_xxs`.
-- `SUBAGENT_OUTPUT_CAP` — byte cap on the summary returned, default 50 KiB.
-- `SUBAGENT_TIMEOUT_MS` — per-task deadline in ms, default 3600000.
-- `SUBAGENT_PROBE_HOST` — model host probed for liveness before spawning,
-  default `steamdeck.local`. Empty disables the probe.
-- `SUBAGENT_PROBE_PORT` — model host port, default 8080.
-- `SUBAGENT_PROBE_TIMEOUT_MS` — probe budget in ms, default 5000.
+```json
+{
+  "subagent": {
+    "model": "steambox/swift-1.5-iq3_xxs",
+    "outputCap": 51200,
+    "timeoutMs": 3600000,
+    "probeHost": "steamdeck.local",
+    "probePort": 8080,
+    "probeTimeoutMs": 5000
+  }
+}
+```
+
+Every field is optional and falls back to the default shown. An absent
+namespace means all defaults. A wrong one does not: an unknown key, a
+non-integer number, or a wrong type throws `ConfigError` naming the key, and
+the extension fails to load rather than registering `delegate` on values
+nobody chose.
+
+- `model` — `provider/model` for the subagent pi.
+- `outputCap` — byte cap on the summary returned.
+- `timeoutMs` — per-task deadline in ms. `0` disables the deadline.
+- `probeHost` — model host probed for liveness before spawning. Empty
+  disables the probe.
+- `probePort` — model host port, 1-65535.
+- `probeTimeoutMs` — probe budget in ms.

@@ -1,84 +1,103 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  DEFAULT_MODEL,
-  DEFAULT_OUTPUT_CAP,
-  DEFAULT_PROBE_HOST,
-  DEFAULT_PROBE_PORT,
-  DEFAULT_PROBE_TIMEOUT_MS,
-  DEFAULT_TIMEOUT_MS,
-  readConfig,
-} from "./config.ts";
+import { ConfigError, readConfig, SETTINGS_DEFAULTS, SETTINGS_KEY } from "./config.ts";
 
-test("readConfig falls back to defaults", () => {
-  const config = readConfig({});
-  assert.equal(config.model, DEFAULT_MODEL);
-  assert.equal(config.outputCap, DEFAULT_OUTPUT_CAP);
+/** An effective settings object carrying the subagent namespace. */
+const settingsWith = (value: unknown) => ({ [SETTINGS_KEY]: value });
+
+const isConfigError = (key: string) => (error: unknown) =>
+  error instanceof ConfigError && error.key === key;
+
+test("an absent settings object falls back to every default", () => {
+  assert.deepEqual(readConfig(undefined), SETTINGS_DEFAULTS);
+  assert.deepEqual(readConfig({}), SETTINGS_DEFAULTS);
+  assert.deepEqual(readConfig(null), SETTINGS_DEFAULTS);
 });
 
-test("readConfig honors env overrides", () => {
-  const config = readConfig({
-    SUBAGENT_MODEL: "other/model",
-    SUBAGENT_OUTPUT_CAP: "1234",
+test("an absent namespace falls back to every default", () => {
+  assert.deepEqual(readConfig({ defaultModel: "x" }), SETTINGS_DEFAULTS);
+});
+
+test("a namespace setting one field keeps the other defaults", () => {
+  assert.deepEqual(readConfig(settingsWith({ probePort: 11434 })), {
+    ...SETTINGS_DEFAULTS,
+    probePort: 11434,
   });
-  assert.equal(config.model, "other/model");
-  assert.equal(config.outputCap, 1234);
 });
 
-test("readConfig defaults the probe endpoint and timeout", () => {
-  const config = readConfig({});
-  assert.equal(config.probeHost, DEFAULT_PROBE_HOST);
-  assert.equal(config.probePort, DEFAULT_PROBE_PORT);
-  assert.equal(config.probeTimeoutMs, DEFAULT_PROBE_TIMEOUT_MS);
-});
-
-test("readConfig honors probe overrides", () => {
-  const config = readConfig({
-    SUBAGENT_PROBE_HOST: "other-box.local",
-    SUBAGENT_PROBE_PORT: "1234",
-    SUBAGENT_PROBE_TIMEOUT_MS: "250",
-  });
-  assert.equal(config.probeHost, "other-box.local");
-  assert.equal(config.probePort, 1234);
-  assert.equal(config.probeTimeoutMs, 250);
-});
-
-test("readConfig rejects an invalid probe timeout", () => {
-  assert.equal(
-    readConfig({ SUBAGENT_PROBE_TIMEOUT_MS: "abc" }).probeTimeoutMs,
-    DEFAULT_PROBE_TIMEOUT_MS,
-  );
-  assert.equal(
-    readConfig({ SUBAGENT_PROBE_TIMEOUT_MS: "-1" }).probeTimeoutMs,
-    DEFAULT_PROBE_TIMEOUT_MS,
-  );
-  assert.equal(
-    readConfig({ SUBAGENT_PROBE_TIMEOUT_MS: "0" }).probeTimeoutMs,
-    DEFAULT_PROBE_TIMEOUT_MS,
+test("a fully specified namespace is read field by field", () => {
+  assert.deepEqual(
+    readConfig(
+      settingsWith({
+        model: "other/model",
+        outputCap: 1234,
+        timeoutMs: 300000,
+        probeHost: "other-box.local",
+        probePort: 1234,
+        probeTimeoutMs: 250,
+      }),
+    ),
+    {
+      model: "other/model",
+      outputCap: 1234,
+      timeoutMs: 300000,
+      probeHost: "other-box.local",
+      probePort: 1234,
+      probeTimeoutMs: 250,
+    },
   );
 });
 
-test("readConfig rejects an invalid probe port", () => {
-  assert.equal(readConfig({ SUBAGENT_PROBE_PORT: "abc" }).probePort, DEFAULT_PROBE_PORT);
-  assert.equal(readConfig({ SUBAGENT_PROBE_PORT: "0" }).probePort, DEFAULT_PROBE_PORT);
-  assert.equal(readConfig({ SUBAGENT_PROBE_PORT: "-1" }).probePort, DEFAULT_PROBE_PORT);
+test("the namespace must be an object", () => {
+  for (const bad of ["text", 42, true, [] as unknown]) {
+    assert.throws(
+      () => readConfig(settingsWith(bad)),
+      (error: unknown) => error instanceof ConfigError && error.key === SETTINGS_KEY,
+      `${JSON.stringify(bad)} must be rejected`,
+    );
+  }
 });
 
-test("an empty probe host override disables the probe", () => {
-  assert.equal(readConfig({ SUBAGENT_PROBE_HOST: "" }).probeHost, "");
+test("an unknown setting fails loudly instead of being ignored", () => {
+  assert.throws(() => readConfig(settingsWith({ probePost: 8080 })), isConfigError("probePost"));
 });
 
-test("readConfig rejects invalid output caps", () => {
-  assert.equal(readConfig({ SUBAGENT_OUTPUT_CAP: "abc" }).outputCap, DEFAULT_OUTPUT_CAP);
-  assert.equal(readConfig({ SUBAGENT_OUTPUT_CAP: "-5" }).outputCap, DEFAULT_OUTPUT_CAP);
-  assert.equal(readConfig({ SUBAGENT_OUTPUT_CAP: "0" }).outputCap, DEFAULT_OUTPUT_CAP);
+test("the model must be a non-empty string", () => {
+  assert.throws(() => readConfig(settingsWith({ model: "" })), isConfigError("model"));
+  assert.throws(() => readConfig(settingsWith({ model: "   " })), isConfigError("model"));
+  assert.throws(() => readConfig(settingsWith({ model: 7 })), isConfigError("model"));
+  assert.equal(readConfig(settingsWith({ model: " other/model " })).model, "other/model");
 });
 
-test("readConfig defaults the deadline and honors overrides", () => {
-  assert.equal(DEFAULT_TIMEOUT_MS, 3600000);
-  assert.equal(readConfig({}).timeoutMs, 3600000);
-  assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "300000" }).timeoutMs, 300000);
-  assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "0" }).timeoutMs, 0);
-  assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "abc" }).timeoutMs, DEFAULT_TIMEOUT_MS);
-  assert.equal(readConfig({ SUBAGENT_TIMEOUT_MS: "-1" }).timeoutMs, DEFAULT_TIMEOUT_MS);
+test("integer settings reject floats, strings, and out-of-range values", () => {
+  assert.throws(() => readConfig(settingsWith({ outputCap: 0 })), isConfigError("outputCap"));
+  assert.throws(() => readConfig(settingsWith({ outputCap: -5 })), isConfigError("outputCap"));
+  assert.throws(() => readConfig(settingsWith({ outputCap: 1.5 })), isConfigError("outputCap"));
+  assert.throws(() => readConfig(settingsWith({ outputCap: "1234" })), isConfigError("outputCap"));
+  assert.throws(() => readConfig(settingsWith({ probePort: 0 })), isConfigError("probePort"));
+  assert.throws(() => readConfig(settingsWith({ probePort: 65536 })), isConfigError("probePort"));
+  assert.throws(
+    () => readConfig(settingsWith({ probeTimeoutMs: 0 })),
+    isConfigError("probeTimeoutMs"),
+  );
+  assert.equal(readConfig(settingsWith({ probePort: 65535 })).probePort, 65535);
+});
+
+test("a zero deadline stays legal because it disables the timeout", () => {
+  assert.equal(SETTINGS_DEFAULTS.timeoutMs, 3600000);
+  assert.equal(readConfig(settingsWith({ timeoutMs: 0 })).timeoutMs, 0);
+  assert.throws(() => readConfig(settingsWith({ timeoutMs: -1 })), isConfigError("timeoutMs"));
+  assert.throws(() => readConfig(settingsWith({ timeoutMs: 1.5 })), isConfigError("timeoutMs"));
+});
+
+test("an empty probe host stays legal because it disables the probe", () => {
+  assert.equal(readConfig(settingsWith({ probeHost: "" })).probeHost, "");
+  assert.throws(() => readConfig(settingsWith({ probeHost: 8080 })), isConfigError("probeHost"));
+});
+
+test("ConfigError names the key it was given, and only that", () => {
+  const withKey = new ConfigError("boom", "probePort");
+  assert.equal(withKey.name, "ConfigError");
+  assert.equal(withKey.key, "probePort");
+  assert.equal(new ConfigError("boom").key, undefined);
 });

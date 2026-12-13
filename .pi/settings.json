@@ -18,6 +18,14 @@
     "npm:@ollama/pi-web-search"
   ],
   "theme": "rose-pine-moon",
+  "subagent": {
+    "model": "steambox/swift-1.5-iq3_xxs",
+    "outputCap": 51200,
+    "timeoutMs": 3600000,
+    "probeHost": "steamdeck.local",
+    "probePort": 8080,
+    "probeTimeoutMs": 5000
+  },
   "warnings": {
     "anthropicExtraUsage": false
   },

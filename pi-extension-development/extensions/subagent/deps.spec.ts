@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import {
-  defaultDeps,
   defaultTcpConnect,
+  makeDefaultDeps,
   makeProbe,
   wrapNodeSpawn,
   type NodeSpawn,
@@ -109,11 +109,18 @@ test("makeProbe defaults to the real TCP connector", () => {
   assert.equal(typeof makeProbe(), "function");
 });
 
-test("defaultDeps carries the box model default, probe, and worker prompt", () => {
-  assert.equal(defaultDeps.config.model, "steambox/swift-1.5-iq3_xxs");
-  assert.equal(defaultDeps.config.probeHost, "steamdeck.local");
-  assert.ok(defaultDeps.workerPromptPath.endsWith("worker.md"));
-  assert.equal(typeof defaultDeps.cwd, "string");
+test("makeDefaultDeps reads the settings namespace and the given cwd", () => {
+  const deps = makeDefaultDeps({ subagent: { probePort: 11434 } }, "/work/one");
+  assert.equal(deps.config.model, "steambox/swift-1.5-iq3_xxs");
+  assert.equal(deps.config.probePort, 11434);
+  assert.ok(deps.workerPromptPath.endsWith("worker.md"));
+  assert.equal(deps.cwd, "/work/one");
+  assert.equal(typeof deps.spawnProcess, "function");
+  assert.equal(typeof deps.probe, "function");
+});
+
+test("makeDefaultDeps refuses a bad namespace instead of registering a tool", () => {
+  assert.throws(() => makeDefaultDeps({ subagent: { probePort: "8080" } }, "/work"));
 });
 
 test("spawn wrapper calls spawn with the worker stdio and cwd", () => {

@@ -7,8 +7,7 @@
  */
 
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { SubagentDeps } from "./deps.ts";
-import { defaultDeps } from "./deps.ts";
+import { makeDefaultDeps, type SubagentDeps } from "./deps.ts";
 import { runSubagent, type RunResult } from "./runner.ts";
 
 export interface DelegateDetails extends RunResult {
@@ -51,5 +50,8 @@ export function createDelegateTool(deps: SubagentDeps) {
 }
 
 export default function (pi: ExtensionAPI): void {
-  pi.registerTool(createDelegateTool(defaultDeps));
+  // Settings are resolved once per load: a bad namespace throws here, so the
+  // extension fails loudly instead of registering a tool on guessed values.
+  const deps = makeDefaultDeps(pi.getSettings(), process.cwd());
+  pi.registerTool(createDelegateTool(deps));
 }

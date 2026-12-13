@@ -139,10 +139,18 @@ export interface SubagentDeps {
   config: SubagentConfig;
 }
 
-export const defaultDeps: SubagentDeps = {
-  spawnProcess: wrapNodeSpawn(),
-  probe: makeProbe(),
-  cwd: process.cwd(),
-  workerPromptPath: fileURLToPath(new URL("./worker.md", import.meta.url)),
-  config: readConfig(process.env),
-};
+/**
+ * Production deps for one extension load. Config comes from the settings
+ * namespace the extension already read, and `cwd` is resolved per load rather
+ * than frozen at module import, so a session that changes directory is honored.
+ * Throws ConfigError on a bad namespace, which stops the extension loading.
+ */
+export function makeDefaultDeps(settingsValue: unknown, cwd: string): SubagentDeps {
+  return {
+    spawnProcess: wrapNodeSpawn(),
+    probe: makeProbe(),
+    cwd,
+    workerPromptPath: fileURLToPath(new URL("./worker.md", import.meta.url)),
+    config: readConfig(settingsValue),
+  };
+}

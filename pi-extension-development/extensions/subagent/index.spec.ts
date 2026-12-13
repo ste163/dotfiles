@@ -4,6 +4,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SubagentDeps, SpawnedProcess } from "./deps.ts";
 import createExtension, { createDelegateTool, type DelegateDetails } from "./index.ts";
 
+/** Deps config the tool tests run with; unrelated to the settings defaults. */
+const CONFIG = {
+  model: "steambox/swift-1.5-iq3_xxs",
+  outputCap: 50 * 1024,
+  timeoutMs: 600000,
+  probeHost: "steamdeck.local",
+  probePort: 8080,
+  probeTimeoutMs: 5000,
+};
+
 interface FakeHandlers {
   stdout: ((chunk: string) => void)[];
   close: ((code: number | null, signal: string | null) => void)[];
@@ -66,14 +76,7 @@ function makeDeps(onSpawn?: (proc: FakeProcess) => void): SubagentDeps {
     cwd: "/work/repo",
     workerPromptPath: "/ext/worker.md",
     probe: async () => ({ ok: true }),
-    config: {
-      model: "steambox/swift-1.5-iq3_xxs",
-      outputCap: 50 * 1024,
-      timeoutMs: 600000,
-      probeHost: "steamdeck.local",
-      probePort: 8080,
-      probeTimeoutMs: 5000,
-    },
+    config: CONFIG,
   };
 }
 
@@ -103,6 +106,7 @@ test("extension registers the delegate tool", () => {
     registerTool: (tool: unknown) => {
       registered.push(tool);
     },
+    getSettings: () => ({}),
   } as unknown as ExtensionAPI;
   createExtension(pi);
 
@@ -111,6 +115,16 @@ test("extension registers the delegate tool", () => {
   assert.equal(tool.name, "delegate");
   assert.ok(tool.description.includes("ONLY when the user explicitly says to delegate"));
   assert.ok(tool.description.includes("reads stay local"));
+});
+
+test("a bad settings namespace stops the extension loading loudly", () => {
+  const pi = {
+    registerTool: () => {
+      throw new Error("must not register a tool on bad settings");
+    },
+    getSettings: () => ({ subagent: { probePort: "8080" } }),
+  } as unknown as ExtensionAPI;
+  assert.throws(() => createExtension(pi), /subagent\.probePort must be an integer/);
 });
 
 test("the delegate tool's parameter schema is the JSON Schema the model sees", () => {
@@ -155,14 +169,7 @@ test("execute surfaces failure text for a failed run", async () => {
     cwd: "/work/repo",
     workerPromptPath: "/ext/worker.md",
     probe: async () => ({ ok: true }),
-    config: {
-      model: "steambox/swift-1.5-iq3_xxs",
-      outputCap: 50 * 1024,
-      timeoutMs: 600000,
-      probeHost: "steamdeck.local",
-      probePort: 8080,
-      probeTimeoutMs: 5000,
-    },
+    config: CONFIG,
   };
   const tool = createDelegateTool(deps);
   const result = await tool.execute("call-1", { task: "bad task" }, new AbortController().signal);
@@ -193,14 +200,7 @@ test("execute reports a completed run with no output", async () => {
     cwd: "/work/repo",
     workerPromptPath: "/ext/worker.md",
     probe: async () => ({ ok: true }),
-    config: {
-      model: "steambox/swift-1.5-iq3_xxs",
-      outputCap: 50 * 1024,
-      timeoutMs: 600000,
-      probeHost: "steamdeck.local",
-      probePort: 8080,
-      probeTimeoutMs: 5000,
-    },
+    config: CONFIG,
   };
   const tool = createDelegateTool(deps);
   const result = await tool.execute(
@@ -225,14 +225,7 @@ test("execute falls back to a status sentence when a failure has no message", as
     cwd: "/work/repo",
     workerPromptPath: "/ext/worker.md",
     probe: async () => ({ ok: true }),
-    config: {
-      model: "steambox/swift-1.5-iq3_xxs",
-      outputCap: 50 * 1024,
-      timeoutMs: 600000,
-      probeHost: "steamdeck.local",
-      probePort: 8080,
-      probeTimeoutMs: 5000,
-    },
+    config: CONFIG,
   };
   const tool = createDelegateTool(deps);
   const result = await tool.execute(
