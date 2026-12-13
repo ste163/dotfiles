@@ -5,7 +5,7 @@
 Clone the repo and run the install script:
 
 ```sh
-git clone git@github.com:ste163/nvim-setup.git ~/Github/dotfiles
+git clone git@github.com:ste163/dotfiles.git ~/Github/dotfiles
 cd ~/Github/dotfiles
 bash ./install.sh
 ```
