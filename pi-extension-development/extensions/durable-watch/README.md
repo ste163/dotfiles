@@ -61,10 +61,22 @@ or unreadable database is skipped, and no poll failure reaches the session.
 
 ## Configuration
 
-`RESEARCH_DB` overrides the researcher's database path (default
-`~/.pi/agent/durable/research.sqlite`). Each agent descriptor names
-its own database, the `tasks.kind` of its jobs, and the submit, status, and
-report tools its alerts quote. The read is open-only: the watcher never writes
+Resolved at `session_start`, from the `durable-watch` namespace in
+`settings.json` via `pi.getSettings()`. It cannot be read at load: pi rejects
+action methods such as `getSettings()` while the extension factory runs. A bad
+or absent namespace throws from that handler, before the first poll.
+
+```json
+{ "durable-watch": { "dbPath": "~/.pi/agent/durable/research.sqlite" } }
+```
+
+`dbPath` is the only setting and it is required. There is no default and no
+environment variable: an absent namespace or a missing key throws
+`ConfigError` naming the key, and the extension fails to load rather than
+silently watching nothing. A leading `~/` expands against the home directory.
+
+Polling interval, the footer status key, and the agent's tool names are
+product constants, not config. The read is open-only: the watcher never writes
 to a database.
 
 ## Status

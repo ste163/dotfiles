@@ -17,11 +17,12 @@
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
-  AGENTS,
-  POLL_MS,
-  STATUS_KEY,
+  agentsFor,
   isSubmitTool,
+  POLL_MS,
+  readConfig,
   reportToolName,
+  STATUS_KEY,
   type AgentDescriptor,
 } from "./config.ts";
 import { DEFAULT_DEPS, type DurableWatchDeps, type JobRow } from "./deps.ts";
@@ -34,10 +35,7 @@ const TERMINAL_STATUS = "terminal";
  * the session calls it directly or through MCP, where the name carries an
  * `mcp__<server>__` prefix (e.g. `mcp__researcher__research_submit`).
  */
-export function isSubmitResult(
-  toolName: string,
-  agents: readonly AgentDescriptor[] = AGENTS,
-): boolean {
+export function isSubmitResult(toolName: string, agents: readonly AgentDescriptor[]): boolean {
   return agents.some((agent) => isSubmitTool(agent, toolName));
 }
 
@@ -69,6 +67,11 @@ interface WatchState {
   timer: (() => void) | undefined;
   /** Latest handler context: the only place the footer UI is reachable from. */
   ctx: ExtensionContext | undefined;
+  /**
+   * Agents this session watches. Empty until session_start, because pi forbids
+   * action methods such as getSettings() while the extension factory runs.
+   */
+  agents: readonly AgentDescriptor[];
 }
 
 const createSessionState = (): WatchState => ({
@@ -79,6 +82,7 @@ const createSessionState = (): WatchState => ({
   active: new Map<string, Map<string, JobRow>>(),
   timer: undefined,
   ctx: undefined,
+  agents: [],
 });
 
 /** First job UUID in a tool result's text content, if any. */
@@ -146,7 +150,7 @@ const renderFooter = (state: WatchState): void => {
   const ctx = state.ctx;
   if (ctx === undefined || !ctx.hasUI) return;
 
-  const counts: AgentCounts[] = AGENTS.map((agent) => {
+  const counts: AgentCounts[] = state.agents.map((agent) => {
     const rows = state.active.get(agent.id);
     let newestStep = 0;
     for (const row of rows?.values() ?? []) {
@@ -178,12 +182,23 @@ export const durableWatchExtension =
   (pi: ExtensionAPI): void => {
     const state = createSessionState();
 
+    /**
+     * Resolve config once the runtime exists. pi rejects action methods such as
+     * getSettings() during extension loading, so this runs in session_start,
+     * before the first poll: a bad or absent namespace throws there and pi
+     * reports it, instead of the watcher polling a database nobody configured.
+     */
+    const configure = (): void => {
+      if (state.agents.length > 0) return;
+      state.agents = agentsFor(readConfig(pi.getSettings()));
+    };
+
     /** Read every agent database once, then refresh the footer. Never throws. */
     const poll = async (): Promise<void> => {
       try {
-        const batches = await Promise.all(AGENTS.map((agent) => pollAgent(deps, agent)));
+        const batches = await Promise.all(state.agents.map((agent) => pollAgent(deps, agent)));
         for (const [index, rows] of batches.entries()) {
-          const agent = AGENTS[index];
+          const agent = state.agents[index];
           if (agent === undefined) continue;
           for (const row of rows) {
             if (!state.owned.has(row.jobId)) continue;
@@ -227,7 +242,7 @@ export const durableWatchExtension =
 
     pi.on("tool_result", (event, ctx) => {
       state.ctx = ctx;
-      if (!isSubmitResult(event.toolName) || event.isError) return;
+      if (!isSubmitResult(event.toolName, state.agents) || event.isError) return;
       const jobId = extractJobId(event.content);
       if (jobId === undefined) return;
       state.owned.add(jobId);
@@ -236,6 +251,7 @@ export const durableWatchExtension =
 
     pi.on("session_start", (_event, ctx) => {
       state.ctx = ctx;
+      configure();
       state.timer = deps.makeInterval(() => void poll(), POLL_MS);
       void poll();
     });

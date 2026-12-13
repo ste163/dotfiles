@@ -31,9 +31,11 @@ process.
 
 ## Configuration
 
-Read once per extension load from the `subagent` namespace in `settings.json`
-via `pi.getSettings()`, which merges global and project settings. Same shape
-pi's own `codemode` extension uses: an optional namespace, defaults in code.
+Resolved on the first `delegate` call, from the `subagent` namespace in
+`settings.json` via `pi.getSettings()`. It cannot be read at load: pi rejects
+action methods such as `getSettings()` while the extension factory runs
+("Extension runtime not initialized"). A bad namespace therefore surfaces as
+that call's error.
 
 ```json
 {
@@ -48,11 +50,10 @@ pi's own `codemode` extension uses: an optional namespace, defaults in code.
 }
 ```
 
-Every field is optional and falls back to the default shown. An absent
-namespace means all defaults. A wrong one does not: an unknown key, a
-non-integer number, or a wrong type throws `ConfigError` naming the key, and
-the extension fails to load rather than registering `delegate` on values
-nobody chose.
+Every field is required. There are no defaults: an absent namespace, a
+missing key, an unknown key, a non-integer number, or a wrong type throws
+`ConfigError` naming the key, and the extension fails to load rather than
+registering `delegate` on a value nobody chose.
 
 - `model` — `provider/model` for the subagent pi.
 - `outputCap` — byte cap on the summary returned.

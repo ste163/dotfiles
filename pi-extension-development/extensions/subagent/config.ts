@@ -3,10 +3,10 @@
  *
  * `pi.getSettings()` returns the effective settings with global and project
  * merged, so this module never touches the environment or the filesystem.
- * Defaults live here, in code, mirroring how pi's own codemode extension reads
- * `settings.codemode`. An absent namespace means the defaults; a present but
- * wrong one throws a ConfigError naming the key, so a typo stops the extension
- * loading instead of silently running on a value nobody chose.
+ * The namespace is the one pi's own codemode extension uses. Every key is
+ * required and unknown keys are refused: there are no defaults to hide a
+ * setting nobody chose, so an unconfigured or misspelled namespace stops the
+ * extension loading with a ConfigError naming the key.
  */
 
 export interface SubagentConfig {
@@ -27,17 +27,6 @@ export interface SubagentConfig {
 /** Top-level key this extension reads in settings.json. */
 export const SETTINGS_KEY = "subagent";
 
-/** Values used for every field the settings namespace omits. */
-export const SETTINGS_DEFAULTS: SubagentConfig = {
-  model: "steambox/swift-1.5-iq3_xxs",
-  outputCap: 50 * 1024,
-  /** 1 hour: a delegated task may run long, the probe makes fast failure the norm. */
-  timeoutMs: 3600000,
-  probeHost: "steamdeck.local",
-  probePort: 8080,
-  probeTimeoutMs: 5000,
-};
-
 const KNOWN_KEYS: readonly string[] = [
   "model",
   "outputCap",
@@ -50,22 +39,21 @@ const KNOWN_KEYS: readonly string[] = [
 /** A bad setting, named so the reader knows which key to fix. */
 export class ConfigError extends Error {
   readonly key: string | undefined;
+  readonly path: string | undefined;
 
-  constructor(message: string, key?: string) {
+  constructor(message: string, key?: string, path?: string) {
     super(message);
     this.name = "ConfigError";
     this.key = key;
+    this.path = path;
   }
 }
 
-function readString(
-  source: Record<string, unknown>,
-  key: string,
-  fallback: string,
-  allowEmpty: boolean,
-): string {
+function readString(source: Record<string, unknown>, key: string, allowEmpty: boolean): string {
   const raw = source[key];
-  if (raw === undefined) return fallback;
+  if (raw === undefined) {
+    throw new ConfigError(`settings.json is missing ${SETTINGS_KEY}.${key}`, key);
+  }
   if (typeof raw !== "string") {
     throw new ConfigError(`${SETTINGS_KEY}.${key} must be a string`, key);
   }
@@ -79,12 +67,13 @@ function readString(
 function readInteger(
   source: Record<string, unknown>,
   key: string,
-  fallback: number,
   min: number,
   max: number,
 ): number {
   const raw = source[key];
-  if (raw === undefined) return fallback;
+  if (raw === undefined) {
+    throw new ConfigError(`settings.json is missing ${SETTINGS_KEY}.${key}`, key);
+  }
   if (typeof raw !== "number" || !Number.isInteger(raw)) {
     throw new ConfigError(`${SETTINGS_KEY}.${key} must be an integer`, key);
   }
@@ -94,9 +83,11 @@ function readInteger(
   return raw;
 }
 
-/** Validate one settings namespace value. Absent means defaults, never a guess. */
+/** Read and validate the `subagent` namespace. Absent is an error, never a default. */
 export function readConfig(settings: unknown): SubagentConfig {
-  if (settings === null || typeof settings !== "object") return { ...SETTINGS_DEFAULTS };
+  if (settings === null || typeof settings !== "object") {
+    throw new ConfigError(`settings.json is missing the ${SETTINGS_KEY} namespace`, SETTINGS_KEY);
+  }
   // SAFETY: `pi.getSettings()` returns the parsed settings object, and
   // settings.json allows top-level keys beyond the typed `Settings` schema
   // (which has no `subagent` member). The value read here is validated by
@@ -107,7 +98,9 @@ export function readConfig(settings: unknown): SubagentConfig {
 }
 
 function readNamespace(raw: unknown): SubagentConfig {
-  if (raw === undefined) return { ...SETTINGS_DEFAULTS };
+  if (raw === undefined) {
+    throw new ConfigError(`settings.json is missing the ${SETTINGS_KEY} namespace`, SETTINGS_KEY);
+  }
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ConfigError(`settings.json "${SETTINGS_KEY}" must be an object`, SETTINGS_KEY);
   }
@@ -118,29 +111,11 @@ function readNamespace(raw: unknown): SubagentConfig {
     }
   }
   return {
-    model: readString(source, "model", SETTINGS_DEFAULTS.model, false),
-    outputCap: readInteger(
-      source,
-      "outputCap",
-      SETTINGS_DEFAULTS.outputCap,
-      1,
-      Number.MAX_SAFE_INTEGER,
-    ),
-    timeoutMs: readInteger(
-      source,
-      "timeoutMs",
-      SETTINGS_DEFAULTS.timeoutMs,
-      0,
-      Number.MAX_SAFE_INTEGER,
-    ),
-    probeHost: readString(source, "probeHost", SETTINGS_DEFAULTS.probeHost, true),
-    probePort: readInteger(source, "probePort", SETTINGS_DEFAULTS.probePort, 1, 65535),
-    probeTimeoutMs: readInteger(
-      source,
-      "probeTimeoutMs",
-      SETTINGS_DEFAULTS.probeTimeoutMs,
-      1,
-      Number.MAX_SAFE_INTEGER,
-    ),
+    model: readString(source, "model", false),
+    outputCap: readInteger(source, "outputCap", 1, Number.MAX_SAFE_INTEGER),
+    timeoutMs: readInteger(source, "timeoutMs", 0, Number.MAX_SAFE_INTEGER),
+    probeHost: readString(source, "probeHost", true),
+    probePort: readInteger(source, "probePort", 1, 65535),
+    probeTimeoutMs: readInteger(source, "probeTimeoutMs", 1, Number.MAX_SAFE_INTEGER),
   };
 }

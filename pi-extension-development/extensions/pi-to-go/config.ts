@@ -101,9 +101,14 @@ export interface PiToGoConfig extends Environment {
 
 /** A config refusal: the file is absent, unreadable, unparsable, or wrong in a key. */
 export class ConfigError extends Error {
-  constructor(message: string) {
+  readonly key: string | undefined;
+  readonly path: string | undefined;
+
+  constructor(message: string, key?: string, path?: string) {
     super(message);
     this.name = "ConfigError";
+    this.key = key;
+    this.path = path;
   }
 }
 
@@ -127,16 +132,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  */
 function validateEnvironment(path: string, parsed: unknown): Environment {
   if (!isRecord(parsed)) {
-    throw new ConfigError(`config at ${path} is not a JSON object`);
+    throw new ConfigError(`config at ${path} is not a JSON object`, undefined, path);
   }
   for (const key of Object.keys(parsed)) {
     if (!(ENVIRONMENT_KEYS as readonly string[]).includes(key)) {
-      throw new ConfigError(`config at ${path} has unknown key ${JSON.stringify(key)}`);
+      throw new ConfigError(`config at ${path} has unknown key ${JSON.stringify(key)}`, key, path);
     }
   }
   for (const key of ENVIRONMENT_KEYS) {
     if (!(key in parsed)) {
-      throw new ConfigError(`config at ${path} is missing ${JSON.stringify(key)}`);
+      throw new ConfigError(`config at ${path} is missing ${JSON.stringify(key)}`, key, path);
     }
   }
   const rawPort = parsed["port"];
@@ -148,6 +153,8 @@ function validateEnvironment(path: string, parsed: unknown): Environment {
   ) {
     throw new ConfigError(
       `config at ${path} has port ${JSON.stringify(rawPort)}: expected 1-65535`,
+      "port",
+      path,
     );
   }
   const text = (key: Exclude<EnvironmentKey, "port">): string => {
@@ -155,6 +162,8 @@ function validateEnvironment(path: string, parsed: unknown): Environment {
     if (typeof value !== "string" || value.trim() === "") {
       throw new ConfigError(
         `config at ${path} has ${key} ${JSON.stringify(value)}: expected a non-empty string`,
+        key,
+        path,
       );
     }
     return value;
@@ -184,6 +193,8 @@ export function loadConfig(cwd: string, readFile: ReadConfigFile): PiToGoConfig 
     const reason = error instanceof Error ? error.message : String(error);
     throw new ConfigError(
       `no config at ${path}: create it with ${ENVIRONMENT_KEYS.join(", ")} (${reason})`,
+      undefined,
+      path,
     );
   }
   let parsed: unknown;
@@ -191,7 +202,7 @@ export function loadConfig(cwd: string, readFile: ReadConfigFile): PiToGoConfig 
     parsed = JSON.parse(text);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new ConfigError(`config at ${path} is not valid JSON: ${reason}`);
+    throw new ConfigError(`config at ${path} is not valid JSON: ${reason}`, undefined, path);
   }
   return { ...validateEnvironment(path, parsed), ...TUNING, protocol: PROTOCOL };
 }

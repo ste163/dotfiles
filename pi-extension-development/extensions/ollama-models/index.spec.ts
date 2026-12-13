@@ -6,9 +6,22 @@ import type {
   ProviderConfig,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import ollamaModelsExtension, { createOllamaModelsExtension, fetchCatalog } from "./index.ts";
-import { CONFIG } from "./config.ts";
+import ollamaModelsExtension, {
+  createOllamaModelsExtension as createExtensionRaw,
+  fetchCatalog,
+} from "./index.ts";
+import type { OllamaConfig } from "./config.ts";
 import type { OllamaModelsDeps, ShowResponse } from "./ollama-api.ts";
+
+/** The namespace these tests configure; unrelated to the machine's settings. */
+const CONFIG: OllamaConfig = {
+  baseUrl: "http://127.0.0.1:11434",
+  models: ["a:cloud", "b:cloud"],
+};
+
+/** The extension, with config supplied directly instead of read from disk. */
+const createOllamaModelsExtension = (pi: ExtensionAPI, deps: OllamaModelsDeps) =>
+  createExtensionRaw(pi, deps, () => CONFIG);
 
 // --- Minimal fakes for the pi API surface this extension uses ---
 
@@ -104,14 +117,14 @@ test("reports unusable ids by name", async () => {
   assert.ok(dropped); // 404: the serving fetch has no canned response
   delete responses[dropped];
   const { deps } = servingDeps(responses);
-  const outcome = await fetchCatalog(deps);
+  const outcome = await fetchCatalog(CONFIG, deps);
   assert.equal(outcome.models.length, CONFIG.models.length - 1);
   assert.deepEqual(outcome.missing, [dropped]);
 });
 
 test("fetches every configured id with none missing", async () => {
   const { deps, calls } = servingDeps(allOk(777777));
-  const outcome = await fetchCatalog(deps);
+  const outcome = await fetchCatalog(CONFIG, deps);
   assert.deepEqual(calls, [...CONFIG.models]);
   assert.equal(outcome.models.length, CONFIG.models.length);
   assert.ok(outcome.models.every((model) => model.contextWindow === 777777));
@@ -164,9 +177,9 @@ test("a live catalog registers the provider; the default export does the same", 
   assert.equal(models.length, CONFIG.models.length);
   assert.ok(models.every((model) => "contextWindow" in model && model.contextWindow === 4096));
   assert.ok(handlers.has("session_start"));
-  const { pi: secondPi, registrations: secondRegistrations } = createFakePi();
-  await ollamaModelsExtension(secondPi, deps);
-  assert.equal(secondRegistrations.length, 1);
+  // The default export is the load-time entry point pi calls; it must be the
+  // same function, and it reads the real settings file when pi invokes it.
+  assert.equal(ollamaModelsExtension, createExtensionRaw);
 });
 
 // --- session_start reporting ---

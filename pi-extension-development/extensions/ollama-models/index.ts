@@ -2,9 +2,9 @@
  * ollama-models extension.
  *
  * Owns the "ollama" provider under its existing id, so settings.json and the
- * /model UX stay unchanged. config.json names the models the local daemon
- * serves; all model data (context window, capabilities) comes from the live
- * daemon, fetched here at load. pi resolves the session's default model
+ * /model UX stay unchanged. The `ollama-models` settings namespace names the
+ * models the local daemon serves; all model data (context window, capabilities)
+ * comes from the live daemon, fetched here at load. pi resolves the session's default model
  * after extensions load, and the default is an ollama model, so the provider
  * must exist by then — the entry is async because the fetch is, and pi
  * awaits it. A daemon that yields no usable model fails the load loudly: a
@@ -25,7 +25,7 @@ import type {
   ProviderModelConfig,
 } from "@earendil-works/pi-coding-agent";
 import { assembleModels, type ProviderChatModelConfig } from "./assemble.ts";
-import { CONFIG } from "./config.ts";
+import { loadConfig, type OllamaConfig } from "./config.ts";
 import { FETCH_TIMEOUT_MS, fetchShow, type OllamaModelsDeps } from "./ollama-api.ts";
 
 // Host dependencies, injectable so tests pass fakes; a builtin reference
@@ -35,9 +35,12 @@ const defaultDeps: OllamaModelsDeps = {
   fetch: globalThis.fetch,
 };
 
-const buildProviderConfig = (models: ProviderModelConfig[]): ProviderConfig => ({
+const buildProviderConfig = (
+  config: OllamaConfig,
+  models: ProviderModelConfig[],
+): ProviderConfig => ({
   name: "ollama",
-  baseUrl: `${CONFIG.baseUrl}/v1`,
+  baseUrl: `${config.baseUrl}/v1`,
   // Literal dummy key: it satisfies pi's credential gates; the daemon does
   // the real auth when it proxies.
   apiKey: "ollama",
@@ -52,19 +55,22 @@ interface CatalogOutcome {
 }
 
 /** Live data only — ids the daemon cannot describe land in missing, never filled in. */
-export const fetchCatalog = async (deps: OllamaModelsDeps): Promise<CatalogOutcome> => {
+export const fetchCatalog = async (
+  config: OllamaConfig,
+  deps: OllamaModelsDeps,
+): Promise<CatalogOutcome> => {
   const results = await Promise.all(
-    CONFIG.models.map(async (id) => {
-      const result = await fetchShow(id, CONFIG.baseUrl, deps, FETCH_TIMEOUT_MS);
+    config.models.map(async (id) => {
+      const result = await fetchShow(id, config.baseUrl, deps, FETCH_TIMEOUT_MS);
       return [id, result] as const;
     }),
   );
   const shows = new Map(
     results.flatMap(([id, result]) => (result.ok ? [[id, result.data] as const] : [])),
   );
-  const models = assembleModels(CONFIG.models, shows);
+  const models = assembleModels(config.models, shows);
   const registered = models.map((model) => model.id);
-  const missing = CONFIG.models.filter((id) => !registered.includes(id));
+  const missing = config.models.filter((id) => !registered.includes(id));
   return { models, missing };
 };
 
@@ -72,20 +78,26 @@ export const fetchCatalog = async (deps: OllamaModelsDeps): Promise<CatalogOutco
 export const createOllamaModelsExtension = async (
   pi: ExtensionAPI,
   deps: OllamaModelsDeps = defaultDeps,
+  readSettings: () => OllamaConfig = loadConfig,
 ): Promise<void> => {
-  const outcome = await fetchCatalog(deps);
+  // Read at load, before anything else: this extension must register its
+  // provider while loading, and pi rejects getSettings() until loading ends,
+  // so the settings file is read directly. A bad or absent namespace throws
+  // here and the load fails visibly.
+  const config = readSettings();
+  const outcome = await fetchCatalog(config, deps);
   if (outcome.models.length === 0) {
     throw new Error(
       "ollama-models: no usable models from the daemon — ollama provider not registered",
     );
   }
-  pi.registerProvider("ollama", buildProviderConfig(outcome.models));
+  pi.registerProvider("ollama", buildProviderConfig(config, outcome.models));
   pi.on("session_start", (event, ctx) => {
     if (event.reason !== "startup" && event.reason !== "reload") return;
     if (!ctx.hasUI) return;
     if (outcome.missing.length > 0) {
       ctx.ui.notify(
-        `ollama-models: couldn't register ${outcome.missing.length} of ${CONFIG.models.length} models from the daemon: ${outcome.missing.join(", ")}`,
+        `ollama-models: couldn't register ${outcome.missing.length} of ${config.models.length} models from the daemon: ${outcome.missing.join(", ")}`,
         "warning",
       );
     } else {

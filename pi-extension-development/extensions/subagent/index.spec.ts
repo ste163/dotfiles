@@ -106,7 +106,7 @@ test("extension registers the delegate tool", () => {
     registerTool: (tool: unknown) => {
       registered.push(tool);
     },
-    getSettings: () => ({}),
+    getSettings: () => ({ subagent: CONFIG }),
   } as unknown as ExtensionAPI;
   createExtension(pi);
 
@@ -117,14 +117,41 @@ test("extension registers the delegate tool", () => {
   assert.ok(tool.description.includes("reads stay local"));
 });
 
-test("a bad settings namespace stops the extension loading loudly", () => {
+test("a bad settings namespace fails the first delegate call loudly", async () => {
+  const registered: unknown[] = [];
   const pi = {
-    registerTool: () => {
-      throw new Error("must not register a tool on bad settings");
+    registerTool: (tool: unknown) => {
+      registered.push(tool);
     },
-    getSettings: () => ({ subagent: { probePort: "8080" } }),
+    getSettings: () => ({ subagent: { ...CONFIG, probePort: "8080" } }),
   } as unknown as ExtensionAPI;
-  assert.throws(() => createExtension(pi), /subagent\.probePort must be an integer/);
+  // Registering must succeed: pi rejects getSettings() while the factory runs.
+  createExtension(pi);
+  const tool = registered[0] as {
+    execute(id: string, params: { task: string }, signal: AbortSignal): Promise<unknown>;
+  };
+  await assert.rejects(
+    tool.execute("call-1", { task: "task" }, new AbortController().signal),
+    /subagent\.probePort must be an integer/,
+  );
+});
+
+test("an unconfigured subagent fails the first delegate call loudly", async () => {
+  const registered: unknown[] = [];
+  const pi = {
+    registerTool: (tool: unknown) => {
+      registered.push(tool);
+    },
+    getSettings: () => ({}),
+  } as unknown as ExtensionAPI;
+  createExtension(pi);
+  const tool = registered[0] as {
+    execute(id: string, params: { task: string }, signal: AbortSignal): Promise<unknown>;
+  };
+  await assert.rejects(
+    tool.execute("call-1", { task: "task" }, new AbortController().signal),
+    /missing the subagent namespace/,
+  );
 });
 
 test("the delegate tool's parameter schema is the JSON Schema the model sees", () => {

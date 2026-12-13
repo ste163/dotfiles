@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
-import { AGENTS } from "./config.ts";
+import { agentsFor, SETTINGS_KEY } from "./config.ts";
 import type { DurableWatchDeps } from "./deps.ts";
 import {
   type AgentCounts,
@@ -30,12 +30,17 @@ interface FakePi {
   sentOptions: { triggerTurn?: boolean; deliverAs?: string }[];
   statusCalls: { key: string; text: string | undefined }[];
   on(event: string, handler: Handler): void;
+  getSettings(): unknown;
   sendMessage(
     message: { customType: string; content: string; display: boolean },
     options: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
   ): void;
   ui: { setStatus(key: string, text: string | undefined): void; theme: FooterTheme };
 }
+
+const DB_PATH = "/db/research.sqlite";
+
+const WATCH_AGENTS = agentsFor({ dbPath: DB_PATH });
 
 const createFakePi = (): FakePi => {
   const registered: string[] = [];
@@ -57,6 +62,7 @@ const createFakePi = (): FakePi => {
       registered.push(event);
       (handlers as Record<string, Handler>)[event] = handler;
     },
+    getSettings: () => ({ [SETTINGS_KEY]: { dbPath: DB_PATH } }),
     sendMessage(message, options) {
       sent.push(message);
       sentOptions.push(options);
@@ -132,20 +138,26 @@ const createFakeDeps = (): DurableWatchDeps => ({
   makeInterval: () => () => {},
 });
 
-test("deps query by kind, so each agent reads only its own jobs", () => {
-  const kinds: string[] = [];
+test("the extension reads its database path from the settings namespace", async () => {
+  const paths: string[] = [];
   const deps: DurableWatchDeps = {
-    queryJobs: async (_dbPath: string, kind: string) => {
-      kinds.push(kind);
+    queryJobs: async (dbPath: string) => {
+      paths.push(dbPath);
       return [];
     },
     makeInterval: () => () => {},
   };
-  const factory = durableWatchExtension(deps);
-  assert.equal(typeof factory, "function");
-  assert.deepEqual(
-    AGENTS.map((agent) => agent.kind),
-    ["research.job"],
+  const pi = createFakePi();
+  await start(deps, pi);
+  assert.deepEqual(paths, [DB_PATH]);
+});
+
+test("an unconfigured watcher fails loudly at session_start instead of polling nothing", async () => {
+  const pi = { ...createFakePi(), getSettings: () => ({}) };
+  durableWatchExtension(createFakeDeps())(pi as unknown as Pi);
+  await assert.rejects(
+    async () => pi.handlers.session_start?.({} as never, createCtx(pi) as never),
+    /missing the durable-watch namespace/,
   );
 });
 
@@ -204,15 +216,15 @@ test("footer is empty with no running and no finished jobs", () => {
 });
 
 test("isSubmitResult accepts the researcher's submit tool, bare and MCP-prefixed", () => {
-  assert.equal(isSubmitResult("research_submit"), true);
-  assert.equal(isSubmitResult("mcp__researcher__research_submit"), true);
+  assert.equal(isSubmitResult("research_submit", WATCH_AGENTS), true);
+  assert.equal(isSubmitResult("mcp__researcher__research_submit", WATCH_AGENTS), true);
 });
 
 test("isSubmitResult ignores other tools", () => {
-  assert.equal(isSubmitResult("read"), false);
-  assert.equal(isSubmitResult("research_status"), false);
-  assert.equal(isSubmitResult("mcp__researcher__research_report"), false);
-  assert.equal(isSubmitResult("submit"), false);
+  assert.equal(isSubmitResult("read", WATCH_AGENTS), false);
+  assert.equal(isSubmitResult("research_status", WATCH_AGENTS), false);
+  assert.equal(isSubmitResult("mcp__researcher__research_report", WATCH_AGENTS), false);
+  assert.equal(isSubmitResult("submit", WATCH_AGENTS), false);
 });
 
 // ---------------------------------------------------------------------------
