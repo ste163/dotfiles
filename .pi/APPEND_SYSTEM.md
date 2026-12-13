@@ -37,12 +37,31 @@ stop and re-plan.
 Write American English, everywhere and without exception: prose, code, comments,
 documentation, and commit messages.
 
-## Documentation is present tense
+## Documentation
 
-Documentation describes the current state of the code and nothing else. No history:
-no removed paths, no former layouts, no "used to", no migration notes, no names of
-things that no longer exist. When something changes, the document changes with it;
-git keeps the past.
+Code is the documentation. Write it to be read.
+
+1. Code first. Names, types, and structure carry the meaning: concise, clear
+   enough to grok.
+2. Comment only what code cannot say. Confusing flow, non-standard choices,
+   business rules. Concise, next to the code.
+3. Markdown last. A rule graduates only when no code file can carry it: process,
+   policy, a contract across repos, or a rule a reader needs before opening any
+   code. Everything else stays in code.
+
+A document describes the current state, and nothing else. No history: no
+removed paths, no former layouts, no "used to", no migration notes, no names of
+things that no longer exist. When something changes, the document changes with
+it; git keeps the past.
+
+A document states rules, not snapshots. A snapshot goes false on its own, and
+nothing fails when it does.
+
+- Write the principle, not the instance. Concrete details are examples, and
+  removable.
+- No inventories, counts, limits, versions, addresses, or state of today.
+- Ask whether the sentence survives the next change. If not, it belongs in code.
+- Justify a rule by the failure it prevents, never by the current state.
 
 ## No emojis in code
 
