@@ -37,6 +37,13 @@ stop and re-plan.
 Write American English, everywhere and without exception: prose, code, comments,
 documentation, and commit messages.
 
+## Documentation is present tense
+
+Documentation describes the current state of the code and nothing else. No history:
+no removed paths, no former layouts, no "used to", no migration notes, no names of
+things that no longer exist. When something changes, the document changes with it;
+git keeps the past.
+
 ## No emojis in code
 
 Never put emojis in code, strings, comments, or commit messages. Use plain

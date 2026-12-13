@@ -21,4 +21,13 @@ tmux/state/
 .pi-lens/*
 !.pi-lens/config.json
 
+# Extension links: install.sh creates them, and their targets are absolute paths
+# into $PI_EXTENSIONS_DIR, so they are machine-specific and never tracked.
+.pi/extensions/durable-watch
+.pi/extensions/file-path-rules
+.pi/extensions/hooks
+.pi/extensions/ollama-models
+.pi/extensions/pi-to-go
+.pi/extensions/subagent
+
 *.DS_Store
