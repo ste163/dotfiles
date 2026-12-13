@@ -44,6 +44,48 @@ vim.lsp.config("lua_ls", {
 	},
 })
 
+-- Tailwind gets no server unless the project actually configures it.
+--
+-- The bundled root_dir list ends with '.git' as a deliberate fallback for
+-- Tailwind v4, where a config file is optional. The side effect is that any
+-- git repository holding a CSS or JSX file gets a tailwind server, whether or
+-- not it has anything to do with tailwind -- dotfiles included. Replacing
+-- root_dir with a config-file-only lookup removes that: nothing found means no
+-- root, and with workspace_required the server never starts.
+--
+-- Consequence worth knowing: a Tailwind v4 project carries no config file.
+-- Upstream handles that by inserting a package.json that mentions
+-- 'tailwindcss' into the root marker list (lspconfig util.insert_package_json,
+-- a plain text match on the nearest package.json). Same rule here: config
+-- file first, then a package.json that names the dependency up the tree.
+vim.lsp.config("tailwindcss", {
+	root_dir = function(bufnr, on_dir)
+		local fname = vim.api.nvim_buf_get_name(bufnr)
+		local found = vim.fs.find({
+			"tailwind.config.js",
+			"tailwind.config.cjs",
+			"tailwind.config.mjs",
+			"tailwind.config.ts",
+			"postcss.config.js",
+			"postcss.config.cjs",
+			"postcss.config.mjs",
+			"postcss.config.ts",
+		}, { path = fname, upward = true })[1]
+		if found then
+			on_dir(vim.fs.dirname(found))
+			return
+		end
+		local pkg = vim.fs.find({ "package.json", "package.json5" }, { path = fname, upward = true, type = "file" })[1]
+		if not pkg then
+			return
+		end
+		local ok, lines = pcall(vim.fn.readfile, pkg)
+		if ok and table.concat(lines, "\n"):find("tailwindcss", 1, true) then
+			on_dir(vim.fs.dirname(pkg))
+		end
+	end,
+})
+
 -- Auto install and enable lsps
 require("mason-lspconfig").setup({
 	automatic_enable = {

@@ -1,3 +1,12 @@
+/**
+ * hooks configuration: the project's own `.pi/hooks.json`, read per session cwd.
+ *
+ * Project-scoped by nature, so a bad file reports an error for the caller to
+ * notify rather than throwing: one broken project must not kill the extension.
+ * Extension-wide, machine-local knobs live in a `settings.json` namespace
+ * instead; this file owns only the project file's shape.
+ */
+
 import { join } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { HooksDeps } from "./deps.ts";

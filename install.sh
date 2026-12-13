@@ -69,6 +69,7 @@ PI_ITEMS=(
   "keybindings.json:file"
   "APPEND_SYSTEM.md:file"
   "models.json:file"
+  "mcp.json:file"
   "agents:dir"
   "skills:dir"
   "prompts:dir"

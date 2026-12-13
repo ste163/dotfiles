@@ -1,3 +1,13 @@
+/**
+ * file-path-rules configuration: the project's own `.pi/rules/*.md`, read per
+ * session cwd.
+ *
+ * Project-scoped by nature, so bad files collect as errors for the caller to
+ * notify rather than throwing: one broken rule must not kill the extension.
+ * Extension-wide, machine-local knobs live in a `settings.json` namespace
+ * instead; this file owns only the rule files' shape.
+ */
+
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { FilePathRulesDeps } from "./deps.ts";

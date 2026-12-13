@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 
-/** External state the file-path-rules extension needs (the PlanModeDeps pattern). */
+/** External state the file-path-rules extension needs, injected so tests
+ * can pass in-memory fakes. */
 export interface FilePathRulesDeps {
   readFile(path: string): string | null;
   /** File names in a directory; null when the directory is missing or unreadable. */

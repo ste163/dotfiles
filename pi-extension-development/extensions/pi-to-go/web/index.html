@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pi-to-go</title>
+    <style>
+      /*
+        The palette is the pi theme's tokens, hard-coded.  says the page is a proof
+        of the backend served same-origin by the api-hub, so there is no theme
+        endpoint to negotiate with and no asset to fetch: the colours live here, in the
+        one style block this page is allowed. Plain text, no markdown —  exposes
+        text blocks only, so a renderer would have nothing true to render.
+      */
+      :root {
+        --pi-base: #232136;
+        --pi-surface: #2a273f;
+        --pi-overlay: #393552;
+        --pi-text: #e0def4;
+        --pi-subtle: #908caa;
+        --pi-muted: #6e6a86;
+        --pi-accent: #ea9a97;
+        --pi-border: #ea9a97;
+        --pi-hl: #44415a;
+        --pi-success: #3e8fb0;
+        --pi-error: #eb6f92;
+        --pi-warning: #f6c177;
+        --pi-font: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      }
+      /*
+        Full-screen app shell: the viewport is the app, so the document itself never
+        scrolls. Only #chat scrolls, which keeps rail, composer and the status strip
+        pinned. The zone order is rail · chat · composer · footer, so `1fr`
+        sits on the chat row.
+      */
+      html,
+      body {
+        height: 100dvh;
+        overflow: hidden;
+        margin: 0;
+        background: var(--pi-base);
+        color: var(--pi-text);
+        font: 14.3px/1.45 var(--pi-font);
+      }
+      body {
+        display: grid;
+        grid-template-rows: auto 1fr auto auto;
+      }
+      #rail {
+        max-height: 24vh;
+        overflow-y: auto;
+        background: var(--pi-surface);
+        border-bottom: 1px solid var(--pi-hl);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1ch auto auto 1fr auto auto;
+        gap: 0.6em;
+        align-items: baseline;
+        padding: 0.25em 0.8em;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      /* The selected row is marked by an inset bar, not by a background: a background
+         would move the text the row is named by. */
+      .row.sel {
+        box-shadow: inset 2px 0 0 var(--pi-accent);
+        color: var(--pi-accent);
+      }
+      .mark {
+        color: var(--pi-accent);
+      }
+      .cell {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .chips {
+        display: flex;
+        gap: 0.4em;
+      }
+      .chip {
+        font-size: 11px;
+        padding: 0 0.3em;
+      }
+      .chip.idle {
+        color: var(--pi-muted);
+      }
+      .chip.run {
+        color: var(--pi-success);
+      }
+      .chip.queued {
+        color: var(--pi-warning);
+      }
+      .chip.blocked {
+        color: var(--pi-error);
+      }
+      .abort {
+        border: 1px solid var(--pi-hl);
+        background: transparent;
+        color: var(--pi-subtle);
+        font: inherit;
+        font-size: 11px;
+        padding: 0 0.35em;
+      }
+      #chat {
+        overflow-y: auto;
+        padding: 0.6em 0.8em;
+      }
+      .turn {
+        border-bottom: 1px solid var(--pi-hl);
+        padding: 0.35em 0;
+      }
+      .user {
+        background: var(--pi-surface);
+        white-space: pre-wrap;
+      }
+      .user::before {
+        content: "› ";
+        color: var(--pi-accent);
+      }
+      /* The `reqId` mark a `user` frame carries: the frame-side half of ruling 1 —
+         the tab that sent the chat sees its own send confirmed by pi's own frame. */
+      .user .req {
+        color: var(--pi-muted);
+      }
+      .asst {
+        white-space: pre-wrap;
+      }
+      .tool {
+        color: var(--pi-muted);
+      }
+      .tool::before {
+        content: "› ";
+      }
+      .tool .chip.ok {
+        color: var(--pi-success);
+      }
+      .tool .chip.error {
+        color: var(--pi-error);
+      }
+      .tool .chip.running {
+        color: var(--pi-subtle);
+      }
+      /* `stopped: null` prints nothing: collapses length, toolUse, deferred and
+         pending to null, so a normal tool-use turn ending is not an outcome. */
+      .stop {
+        color: var(--pi-warning);
+      }
+      #composer {
+        /* Blue, and twice the hairline it replaced: this is the edge of the thing you type
+           into, so it carries the same colour as the caret. */
+        border-top: 2px solid var(--pi-success);
+        background: var(--pi-surface);
+      }
+      #composer form {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        /* Stretch (the grid default) dragged the button to the textarea's height as the
+           box grew. It keeps its own height and sits on the composer's bottom edge, so
+           it stays put while the box grows upward. */
+        align-items: end;
+        gap: 0.6em;
+        padding: 0.35em 0.8em;
+      }
+      #prompt {
+        background: transparent;
+        border: 0;
+        outline: 0;
+        color: var(--pi-text);
+        caret-color: var(--pi-success);
+        font: inherit;
+        /* A textarea wraps, so the box grows instead of scrolling sideways; past the
+           cap it scrolls vertically and only vertically. */
+        resize: none;
+        overflow-y: hidden;
+        max-height: 40vh;
+        /* Block, not inline-block: an inline textarea carries a baseline gap under it,
+           which inflated the composer row by a few pixels on every line. */
+        display: block;
+        /* No vertical padding of its own: the composer's padding is the only air, so a
+           single line is exactly one line. The button is the taller of the two now, and
+           centring it against the text keeps the row symmetric. */
+        padding: 0;
+        margin: 0;
+        line-height: 1.35;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #send {
+        border: 1px solid var(--pi-success);
+        background: transparent;
+        color: var(--pi-success);
+        font: inherit;
+        /* Deliberately shorter than one line of the textarea (0.3em + 1.35 line + 0.3em):
+           whichever is taller decides the row, and it must be the text. */
+        line-height: 1.2;
+        padding: 0.15em 0.7em;
+      }
+      /* a chat sent while `blocked` is queued as `steer`, never rejected, so Send
+         stays enabled and the hint says where the answer is: the dialog is answered at
+         the desk, never from the page. */
+      .hint {
+        grid-column: 1 / -1;
+        color: var(--pi-muted);
+        padding-top: 0.15em;
+      }
+      .hint[hidden] {
+        display: none;
+      }
+      #footer .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 0.6em;
+      }
+      .accent {
+        color: var(--pi-accent);
+      }
+      .cwd {
+        color: var(--pi-muted);
+      }
+      .subtle {
+        color: var(--pi-subtle);
+      }
+      .blocked {
+        color: var(--pi-error);
+      }
+      .clients {
+        color: var(--pi-muted);
+      }
+      /* The only status strip: the harness, its run state, and the connection, each
+         fact once. It wraps rather than truncating, so a narrow screen loses nothing. */
+      #footer {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15em;
+        background: var(--pi-surface);
+        border-top: 1px solid var(--pi-hl);
+        color: var(--pi-muted);
+        padding: 0.45em 0.8em;
+      }
+      @media (max-width: 640px) {
+        #rail {
+          max-height: 22vh;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="rail"></div>
+    <div id="chat" aria-live="polite"></div>
+    <div id="composer">
+      <form id="form">
+        <textarea id="prompt" rows="1" placeholder="message" autocomplete="off"></textarea>
+        <button id="send" type="submit">Send</button>
+        <div class="hint" id="hint" hidden>
+          blocked on a terminal dialog: this message is queued as steer and delivered after the
+          current turn finishes — answer the dialog at the desk
+        </div>
+      </form>
+    </div>
+    <div id="footer"></div>
+    <script>
+      //one hand-written page, served same-origin by the api-hub, with
+      // no link element, no script-src attribute, no external URL and no build step.
+      // Same-origin is also the whole security story : the browser sets `Origin` on
+      // its own and the POST bodies declare `Content-Type: application/json`, which is
+      // the guard the hub checks. The page is the harness's remote front end: it can
+      // read the conversation and hand a prompt over, and it can see a dialog — never
+      // answer one.
+      "use strict";
+
+      // pi's own working indicator: the ten braille frames and the 80ms interval its
+      // Loader uses, so the page animates exactly like the terminal.
+      var SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+      var SPINNER_MS = 80;
+
+      var KEEPALIVE_MS = 15000;
+      // Recovery: a half-open TCP connection fires no EventSource error, so the
+      // client closes and reopens the stream when it has heard nothing for three
+      // keepalive intervals. The multiplier and the comparison live here, in the
+      // client, and they are compared on `visibilitychange`, not on a live timer,
+      // because background tabs throttle timers.
+      var WATCHDOG_MULTIPLIER = 3;
+      // The rail is the live list of harnesses . `state`
+      // frames keep the *selected* harness fresh, and nothing keeps an unselected row
+      // fresh, so the rail is re-polled on its own interval.
+      // Polling is the only source of harness state: the page holds no copy of its own
+      // and merges nothing into it. One second keeps the rail and the strip responsive
+      // against a local hub that answers from an in-memory map.
+      var RAIL_POLL_MS = 1000;
+
+      var elements = {
+        rail: document.getElementById("rail"),
+        chat: document.getElementById("chat"),
+        prompt: document.getElementById("prompt"),
+        form: document.getElementById("form"),
+        hint: document.getElementById("hint"),
+        footer: document.getElementById("footer"),
+      };
+
+      // Selection is a click on a row that assigns the id to a variable and opens that
+      // stream: no navigation, no query string.
+      var state = {
+        harnessId: null,
+        source: null,
+        lastFrameAt: 0,
+        harness: null,
+        harnesses: [],
+        history: [],
+        live: [],
+        openTurn: null,
+        atBottom: true,
+        clients: 0,
+      };
+
+      function el(name, className, text) {
+        var node = document.createElement(name);
+        if (className !== undefined) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function clear(node) {
+        while (node.firstChild !== null) node.removeChild(node.firstChild);
+      }
+
+      function span(className, text) {
+        return el("span", className, text);
+      }
+
+      function join(parts, separator) {
+        return parts
+          .filter(function (part) {
+            return part !== null && part !== "";
+          })
+          .join(separator);
+      }
+
+      // The model label. `model` is nullable because `ctx.model` is
+      // `Model | undefined`, so a row with no model is a row, not an error.
+      function modelLabel(harness) {
+        if (harness === null || harness.model === null || harness.model === undefined) return "";
+        return harness.model.provider + "/" + harness.model.id;
+      }
+
+      function basename(cwd) {
+        var parts = String(cwd).split("/");
+        return parts[parts.length - 1] === "" ? cwd : parts[parts.length - 1];
+      }
+
+      // --- The rail ---
+
+      function chip(text, className) {
+        return span("chip " + className, text);
+      }
+
+      function stateChips(harness) {
+        var chips = el("span", "chips");
+        if (harness.idle) {
+          chips.appendChild(chip("idle", "idle"));
+        } else {
+          var running = chip("", "run");
+          running.appendChild(spinnerSpan("rail", ""));
+          running.appendChild(document.createTextNode(" run"));
+          chips.appendChild(running);
+        }
+        if (harness.pending) chips.appendChild(chip("queued", "queued"));
+        //`blocked` is visible here and answerable only at the desk. There is
+        // deliberately no control for it anywhere on this page.
+        if (harness.blocked) chips.appendChild(chip("blocked", "blocked"));
+        return chips;
+      }
+
+      function renderRail(harnesses) {
+        clear(elements.rail);
+        resetSpinners("rail");
+        for (var index = 0; index < harnesses.length; index += 1) {
+          var harness = harnesses[index];
+          var selected = harness.id === state.harnessId;
+          var row = el("div", "row" + (selected ? " sel" : ""));
+          row.appendChild(span("mark", selected ? "›" : ""));
+          row.appendChild(span("cell", harness.id));
+          row.appendChild(span("cell cwd", basename(harness.cwd)));
+          row.appendChild(span("cell subtle", modelLabel(harness)));
+          row.appendChild(stateChips(harness));
+          var abort = el("button", "abort", "Abort");
+          abort.type = "button";
+          abort.title = "POST /api/harness/" + harness.id + "/abort";
+          abort.addEventListener(
+            "click",
+            (function (id) {
+              return function (event) {
+                // One row's Abort aborts that row, whatever the selection is.
+                event.stopPropagation();
+                abortHarness(id);
+              };
+            })(harness.id),
+          );
+          row.appendChild(abort);
+          row.addEventListener(
+            "click",
+            (function (id) {
+              return function () {
+                selectHarness(id);
+              };
+            })(harness.id),
+          );
+          elements.rail.appendChild(row);
+        }
+      }
+
+      // --- The status strip: the harness, its run state, and the connection ---
+
+      //the client segment is omitted at zero clients; the strip never says
+      // `0 clients connected`. The count is the hub's `clients` from `/api/health`:
+      // per-harness count is pushed hub→bridge and never reaches HTTP.
+      // Every place the page says "working" shares one timer and one frame counter: the
+      // status strip, the chat's working line, and each running harness's rail chip. A
+      // render clears only its own region, so nothing stale survives a re-render.
+      var spinner = { timer: null, frame: 0, regions: { strip: [], rail: [] } };
+
+      function prefersReducedMotion() {
+        return (
+          window.matchMedia !== undefined &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        );
+      }
+
+      // A region is rebuilt from scratch on every render, so its old nodes are dropped
+      // first and the timer is re-synced: no orphan interval outlives the nodes it wrote.
+      function resetSpinners(region) {
+        spinner.regions[region] = [];
+        syncSpinnerTimer();
+      }
+
+      function stopSpinner() {
+        if (spinner.timer !== null) {
+          clearInterval(spinner.timer);
+          spinner.timer = null;
+        }
+        spinner.regions = { strip: [], rail: [] };
+      }
+
+      function spinnerNodes() {
+        return spinner.regions.strip.concat(spinner.regions.rail);
+      }
+
+      function syncSpinnerTimer() {
+        if (spinnerNodes().length === 0) {
+          if (spinner.timer !== null) {
+            clearInterval(spinner.timer);
+            spinner.timer = null;
+          }
+          return;
+        }
+        if (prefersReducedMotion() || spinner.timer !== null) return;
+        spinner.timer = setInterval(function () {
+          spinner.frame = (spinner.frame + 1) % SPINNER_FRAMES.length;
+          var nodes = spinnerNodes();
+          for (var index = 0; index < nodes.length; index += 1) {
+            nodes[index].textContent = SPINNER_FRAMES[spinner.frame];
+          }
+        }, SPINNER_MS);
+      }
+
+      /**
+       * One indicator node, registered so the shared timer can find it. The class decides
+       * the colour: the rail passes none, so its glyph inherits the chip's own colour and
+       * matches the "run" word beside it.
+       */
+      function spinnerSpan(region, className) {
+        var node = span(
+          className === undefined ? "accent" : className,
+          SPINNER_FRAMES[spinner.frame],
+        );
+        spinner.regions[region].push(node);
+        syncSpinnerTimer();
+        return node;
+      }
+
+      function clientPhrase(count) {
+        if (count <= 0) return "";
+        return String(count) + (count === 1 ? " client connected" : " clients connected");
+      }
+
+      // One strip, one of each fact: the app, the harness it is driving, that
+      // harness's run state, then the connection the page itself holds. `idle` flips at
+      // `agent_start`/`agent_settled`, so "Working…" is the harness not being idle, and
+      // `pending` is pi's own queue. Empty segments are omitted, never blanked.
+      function renderFooter(harness) {
+        clear(elements.footer);
+        resetSpinners("strip");
+        var where = el("div", "row");
+        var stateRow = el("div", "row");
+        where.appendChild(span("accent", "pi-to-go"));
+        if (harness === null) {
+          stopSpinner();
+          where.appendChild(span("cwd", "· no harness selected"));
+        } else {
+          where.appendChild(span("cwd", harness.cwd));
+          var model = modelLabel(harness);
+          if (model !== "") where.appendChild(span("subtle", "· " + model));
+          if (harness.thinking !== null && harness.thinking !== undefined) {
+            where.appendChild(span("subtle", "· " + harness.thinking));
+          }
+          if (!harness.idle) {
+            stateRow.appendChild(spinnerSpan("strip"));
+            stateRow.appendChild(span("accent", " Working…"));
+          } else {
+            // A quiet harness still says what it is doing: nothing. Same slot, same
+            // weight as the working line, so the status area never reads as empty.
+            stateRow.appendChild(span("cwd", "Idle"));
+          }
+          if (harness.pending) stateRow.appendChild(span("subtle", "· queued"));
+          if (harness.blocked) stateRow.appendChild(span("blocked", "· blocked"));
+        }
+        var clients = clientPhrase(state.clients);
+        if (clients !== "") stateRow.appendChild(span("clients", "· " + clients));
+        elements.footer.appendChild(where);
+        elements.footer.appendChild(stateRow);
+      }
+
+      // --- The chat: history turns first, then the live turns ---
+
+      // The user lines of a row: a live turn carries the injected blocks the `user`
+      // frames delivered, a history row carries the single `userText` history already
+      // builds . A row with nothing to say has no user line at all — there is no
+      // empty-user-box case on this page.
+      function userLines(turn) {
+        if (Array.isArray(turn.userBlocks) && turn.userBlocks.length > 0) return turn.userBlocks;
+        return turn.userText !== "" ? [turn.userText] : [];
+      }
+
+      function turnNode(turn) {
+        var node = el("div", "turn");
+        var lines = userLines(turn);
+        for (var line = 0; line < lines.length; line += 1) {
+          var row = el("div", "user");
+          row.appendChild(document.createTextNode(lines[line]));
+          if (turn.reqId !== null && turn.reqId !== undefined && line === lines.length - 1) {
+            row.appendChild(span("req", " · confirmed"));
+          }
+          node.appendChild(row);
+        }
+        if (turn.assistantText !== "") node.appendChild(el("div", "asst", turn.assistantText));
+        for (var index = 0; index < turn.tools.length; index += 1) {
+          var tool = turn.tools[index];
+          var row = el("div", "tool");
+          row.appendChild(document.createTextNode(tool.name));
+          row.appendChild(span("chip " + tool.state, " " + tool.state));
+          node.appendChild(row);
+        }
+        // Null prints nothing.
+        if (turn.stopped !== null && turn.stopped !== undefined) {
+          node.appendChild(el("div", "stop", "· stopped: " + turn.stopped));
+        }
+        return node;
+      }
+
+      function renderChat() {
+        var turns = state.history.concat(state.live);
+        var wasAtBottom = state.atBottom;
+        clear(elements.chat);
+        for (var index = 0; index < turns.length; index += 1) {
+          elements.chat.appendChild(turnNode(turns[index]));
+        }
+        // A render that lands at the bottom keeps following the stream; a render while
+        // the reader is scrolled up leaves the reader where they are.
+        state.atBottom = wasAtBottom;
+        follow();
+      }
+
+      // --- The reducer ---
+
+      function newTurn() {
+        return {
+          id: "",
+          userText: "",
+          userBlocks: [],
+          reqId: null,
+          assistantText: "",
+          tools: [],
+          stopped: null,
+          open: true,
+        };
+      }
+
+      // `delta.text` is the cumulative assistant text of the in-flight message, not a
+      // chunk, so a delta REPLACES the open turn's text and
+      // never appends. Appending would print the turn's text n times over.
+      //
+      // A stream opened mid-turn carries a `delta` or `tool` before any `turn_start`
+      //, so the open turn is created here too —
+      // accepted window, not a protocol gap.
+      function openIndexOf(live) {
+        for (var index = live.length - 1; index >= 0; index -= 1) {
+          if (live[index].open === true) return index;
+        }
+        return -1;
+      }
+
+      function openTurnOf(next) {
+        var live = next.live;
+        var found = openIndexOf(live);
+        if (found >= 0) return found;
+        live.push(newTurn());
+        return live.length - 1;
+      }
+
+      function replaceAt(list, index, value) {
+        var copy = list.slice();
+        copy[index] = value;
+        return copy;
+      }
+
+      /**
+       * The reducer. `applyFrame` returns a new state and touches no DOM, so the
+       * frames' semantics live in one place and rendering stays a separate step.
+       */
+      function applyFrame(current, frame) {
+        var next = Object.assign({}, current, { lastFrameAt: Date.now() });
+        if (frame.type === "state") {
+          // `{ type, at, payload }`: the payload is the whole harness object, re-
+          // announced every keepalive tick from live `ctx` reads.
+          next.harness = frame.payload;
+          return next;
+        }
+        if (frame.type === "turn_start") {
+          // C11 ordering: pi delivers the user message and *then* opens the turn, so a
+          // `user` frame can be the frame that opened this turn. Reuse that open row so
+          // one user message and its reply stay one turn row.
+          if (openIndexOf(current.live) >= 0) {
+            next.live = current.live.slice();
+            return next;
+          }
+          next.live = current.live.concat([newTurn()]);
+          return next;
+        }
+        if (frame.type === "user") {
+          // : pi's own delivery point, not a page invention. A `user` frame
+          // inside an open turn is a mid-run steer injection appended to that turn; one
+          // that arrives while nothing is open opens the turn its reply will fill.
+          var userIndex = openTurnOf(next);
+          var userTurn = Object.assign({}, next.live[userIndex]);
+          userTurn.userBlocks = userTurn.userBlocks.concat([frame.text]);
+          if (typeof frame.reqId === "string" && frame.reqId !== "") {
+            userTurn.reqId = frame.reqId;
+          }
+          next.live = replaceAt(next.live, userIndex, userTurn);
+          return next;
+        }
+        if (frame.type === "delta") {
+          var deltaIndex = openTurnOf(next);
+          var deltaTurn = Object.assign({}, next.live[deltaIndex], {
+            assistantText: frame.text,
+          });
+          next.live = replaceAt(next.live, deltaIndex, deltaTurn);
+          return next;
+        }
+        if (frame.type === "tool") {
+          var toolIndex = openTurnOf(next);
+          var toolTurn = Object.assign({}, next.live[toolIndex]);
+          toolTurn.tools = toolTurn.tools.concat([
+            {
+              toolCallId: frame.toolCallId,
+              name: frame.name,
+              state: frame.state,
+            },
+          ]);
+          next.live = replaceAt(next.live, toolIndex, toolTurn);
+          return next;
+        }
+        if (frame.type === "turn_end") {
+          var closing = openTurnOf(next);
+          // `turn_end` carries the turn's id. `stopped` reaches the stream from
+          // `AssistantMessage.stopReason`; the frame declared in wire.ts carries
+          // `id` only, so a missing value is read as null and prints nothing.
+          // wire.ts declares `turn_end` as `{ type, at, id, stopped }` :
+          // the stamp is the collapsed `stopReason`, and null prints nothing.
+          var closed = Object.assign({}, next.live[closing], {
+            id: frame.id,
+            stopped: typeof frame.stopped === "string" ? frame.stopped : null,
+            open: false,
+          });
+          next.live = replaceAt(next.live, closing, closed);
+          next.openTurn = null;
+          return next;
+        }
+        //the bridge never emits a keepalive; the hub's ticker is the only source.
+        // It is the heartbeat the watchdog reads, and it renders nothing.
+        return next;
+      }
+
+      function applyAndRender(frame) {
+        state = applyFrame(state, frame);
+        renderChat();
+        renderFooter(state.harness);
+        renderRail(state.harnesses);
+        // + : the hint follows `blocked`; Send is never disabled.
+        elements.hint.hidden = !(state.harness !== null && state.harness.blocked === true);
+      }
+
+      // --- The stream ---
+
+      function closeStream() {
+        if (state.source !== null) {
+          state.source.close();
+          state.source = null;
+        }
+      }
+
+      function openStream(id) {
+        closeStream();
+        state.lastFrameAt = Date.now();
+        state.source = new EventSource("/api/harness/" + id + "/stream");
+        state.source.onmessage = function (event) {
+          var frame;
+          try {
+            frame = JSON.parse(event.data);
+          } catch (error) {
+            console.error("pi-to-go: unparseable frame", error);
+            return;
+          }
+          applyAndRender(frame);
+        };
+        //nothing reconnects on its own here. A dropped frame is invisible until
+        // refresh, so the message names refresh as the recovery.
+        state.source.onerror = function () {
+          console.warn("pi-to-go: stream closed for " + id + ", refresh to resync");
+        };
+      }
+
+      // --- Selection: history once, then the stream ---
+
+      // A page with a harness to watch should not open asking the reader to pick one:
+      // the first harness in discovery order is selected when nothing is selected, and
+      // again when the selected one disappears. A selection the reader made is never
+      // taken away while it is still in the list.
+      function autoSelect() {
+        if (state.harnessId !== null && findHarness(state.harnessId) !== null) return;
+        if (state.harnesses.length === 0) return;
+        selectHarness(state.harnesses[0].id);
+      }
+
+      function selectHarness(id) {
+        state.harnessId = id;
+        state.history = [];
+        state.live = [];
+        state.openTurn = null;
+        state.atBottom = true;
+        state.harness = findHarness(id);
+        renderRail(state.harnesses);
+        renderFooter(state.harness);
+        fetch("/api/harness/" + id + "/history")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            state.history = answer.turns ?? [];
+            renderChat();
+            openStream(id);
+          })
+          .catch(function (error) {
+            console.error("pi-to-go: history failed", error);
+          });
+      }
+
+      function findHarness(id) {
+        for (var index = 0; index < state.harnesses.length; index += 1) {
+          if (state.harnesses[index].id === id) return state.harnesses[index];
+        }
+        return null;
+      }
+
+      //the hub accepts only `Content-Type: application/json` POSTs, and the
+      // browser supplies `Origin` itself on a same-origin fetch. The hub's guards
+      // (Origin, Content-Type, the 64 KiB ceiling) all sit hub-side: this function
+      // sends the same bodies the accepted page sent.
+      function post(path, body) {
+        return fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        })
+          .then(function (response) {
+            return response.json();
+          })
+          .catch(function (error) {
+            console.error("pi-to-go: " + path + " failed", error);
+          });
+      }
+
+      function abortHarness(id) {
+        if (id === null || id === undefined) return;
+        post("/api/harness/" + id + "/abort", {});
+      }
+
+      //`auto` is always delivered as `steer`, and a chat sent while `blocked` is
+      // queued, never rejected — so Send stays enabled during a run and during a dialog.
+      function send() {
+        if (state.harnessId === null) return;
+        var text = elements.prompt.value;
+        elements.prompt.value = "";
+        autoGrow();
+        post("/api/harness/" + state.harnessId + "/chat", { type: "auto", message: text });
+      }
+
+      // Auto-follow: the chat sticks to the bottom only when the reader is already
+      // there, so a live delta never yanks a reader who scrolled up to re-read.
+      function follow() {
+        if (state.atBottom) elements.chat.scrollTop = elements.chat.scrollHeight;
+      }
+
+      elements.chat.addEventListener("scroll", function () {
+        var node = elements.chat;
+        state.atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+      });
+
+      // --- Discovery: the rail, kept live by a poll ---
+
+      function renderSelected(harnesses) {
+        if (state.harnessId === null) return;
+        var harness = findHarness(state.harnessId);
+        if (harness === null) return;
+        state.harness = harness;
+        renderFooter(harness);
+        elements.hint.hidden = harness.blocked !== true;
+      }
+
+      function listHarnesses() {
+        return fetch("/api/harnesses")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            state.harnesses = answer.harnesses ?? [];
+            renderRail(state.harnesses);
+            renderSelected(state.harnesses);
+            autoSelect();
+          })
+          .catch(function (error) {
+            console.error("pi-to-go: harness list failed", error);
+          });
+      }
+
+      // The client count the status strip prints lives in `/api/health` (
+      // per-harness push never reaches HTTP), so the same poll refreshes it.
+      function listHealth() {
+        return fetch("/api/health")
+          .then(function (response) {
+            return response.json();
+          })
+          .then(function (answer) {
+            state.clients = answer.clients ?? 0;
+            renderFooter(state.harness);
+          })
+          .catch(function () {
+            // A health read that fails says nothing: the rail is the live surface.
+          });
+      }
+
+      function pollRail() {
+        void listHarnesses();
+        void listHealth();
+      }
+
+      // The composer grows with its text instead of scrolling sideways: a textarea wraps,
+      // so the only limit is the 40vh cap, past which it scrolls down rather than across.
+      function autoGrow() {
+        var box = elements.prompt;
+        var cap = window.innerHeight * 0.4;
+        box.style.height = "0px";
+        var wanted = Math.min(box.scrollHeight, cap);
+        box.style.height = wanted + "px";
+        box.style.overflowY = box.scrollHeight > cap ? "auto" : "hidden";
+        // One line: the button is centred, so the air above and below the row is equal.
+        // More than one: the button drops to the bottom edge and stays there as the box
+        // grows upward. Measured, not guessed: one line is the line-height plus the
+        // textarea's own padding, doubled.
+        var lineHeight = parseFloat(window.getComputedStyle(box).lineHeight);
+        var padding =
+          parseFloat(window.getComputedStyle(box).paddingTop) +
+          parseFloat(window.getComputedStyle(box).paddingBottom);
+        var single = wanted <= lineHeight + padding + 1;
+        elements.form.style.alignItems = single ? "center" : "end";
+      }
+
+      elements.prompt.addEventListener("input", autoGrow);
+
+      // Enter sends, as the single-line box did; Shift+Enter is a newline, which is the
+      // only reason a textarea is here at all.
+      elements.prompt.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter" || event.shiftKey) return;
+        event.preventDefault();
+        send();
+      });
+
+      document.getElementById("form").addEventListener("submit", function (event) {
+        event.preventDefault();
+        send();
+      });
+
+      window.addEventListener("resize", autoGrow);
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState !== "visible" || state.harnessId === null) return;
+        var silence = Date.now() - state.lastFrameAt;
+        if (silence > WATCHDOG_MULTIPLIER * KEEPALIVE_MS) {
+          console.warn("pi-to-go: no frame for " + String(silence) + "ms, reopening the stream");
+          openStream(state.harnessId);
+        }
+      });
+
+      autoGrow();
+      renderRail([]);
+      renderFooter(null);
+      renderChat();
+      listHarnesses();
+      listHealth();
+      setInterval(pollRail, RAIL_POLL_MS);
+    </script>
+  </body>
+</html>

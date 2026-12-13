@@ -1,10 +1,12 @@
 ZSH_THEME="refined"
 plugins=(vi-mode)
 
-# Auto-start tmux if not already inside a tmux session
-if [[ -z "$TMUX" ]]; then
-  exec tmux new-session -A -s main
-fi
+# No tmux auto-start here. Ghostty launches ~/.local/bin/tmux-auto-saver as
+# its command, which attaches to a live server or restores the saved state, so
+# every terminal window is already inside tmux by the time this file runs. An
+# auto-start here only ever caught shells that were NOT in tmux: scripts, IDE
+# terminals, `zsh -ic`, MCP servers -- and for those it replaced the shell with
+# tmux and never returned.
 
 export PATH="$PATH:/opt/nvim/bin"
 

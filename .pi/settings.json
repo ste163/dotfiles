@@ -11,20 +11,35 @@
   },
   "enableInstallTelemetry": false,
   "followUpMode": "one-at-a-time",
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.10.0",
   "packages": [
     "npm:@gotgenes/pi-permission-system",
     "npm:pi-lens",
     "npm:@ollama/pi-web-search"
   ],
   "theme": "rose-pine-moon",
+  "ollama-models": {
+    "baseUrl": "http://127.0.0.1:11434",
+    "models": ["kimi-k3.1-pro:cloud", "deepseek-v4-pro:cloud", "deepseek-v4.1-flash:cloud"]
+  },
+  "durable-watch": {
+    "dbPath": "~/.pi/agent/durable/research.sqlite"
+  },
+  "subagent": {
+    "model": "steambox/swift-1.5-iq3_xxs",
+    "outputCap": 51200,
+    "timeoutMs": 3600000,
+    "probeHost": "steamdeck.local",
+    "probePort": 8080,
+    "probeTimeoutMs": 5000
+  },
   "warnings": {
     "anthropicExtraUsage": false
   },
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "46.1.0",
     "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
-    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "46.1.0",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.5.3"
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "51.1.1",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.6.1"
   }
 }

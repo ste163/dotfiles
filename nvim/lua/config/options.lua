@@ -17,7 +17,14 @@ vim.opt.expandtab = true
 
 vim.opt.smartindent = true
 
-vim.opt.swapfile = false
+-- Swap files stay enabled. They are what tells a second nvim that a file is
+-- already being edited, and what makes crash recovery possible. They are kept
+-- out of the working tree by pointing 'directory' at one central dir; the
+-- trailing // folds the file's full path into the swap name, so the same name
+-- in different directories cannot collide.
+local swap_dir = vim.fn.stdpath("state") .. "/swap"
+vim.fn.mkdir(swap_dir, "p")
+vim.opt.directory = swap_dir .. "//"
 vim.opt.backup = false
 vim.opt.undodir = os.getenv("HOME") .. "/.vim/undodir"
 vim.opt.undofile = true
@@ -31,7 +38,10 @@ vim.opt.signcolumn = "yes"
 vim.opt.scrolloff = 8
 vim.opt.smoothscroll = true
 
-vim.opt.updatetime = 30
+-- Idle delay before the CursorHold work runs (gitsigns diff, diagnostics,
+-- lualine). The default 4000 makes hover feel sticky; 30 ran a git subprocess
+-- on every pause while typing.
+vim.opt.updatetime = 100
 
 -- Spell checking
 vim.opt.spell = true

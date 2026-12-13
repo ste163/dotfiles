@@ -122,7 +122,7 @@ kinds of content side by side:
 
 `install.sh` bridges the two: for every directory under
 `pi-extension-development/extensions/`, it creates a matching symlink inside
-`.pi/extensions/` (e.g. `.pi/extensions/plan-mode -> pi-extension-development/extensions/plan-mode`).
+`.pi/extensions/` (e.g. `.pi/extensions/subagent -> pi-extension-development/extensions/subagent`).
 The existing whole-dir symlink (`.pi/extensions -> ~/.pi/agent/extensions`) then carries
 both the package-managed state and our dev extensions through to pi automatically.
 
@@ -131,6 +131,19 @@ both the package-managed state and our dev extensions through to pi automaticall
 rerun `install.sh` once so its symlink gets created in `.pi/extensions/`. After that,
 editing the extension's source is live immediately (same as everything else symlinked
 by this repo) — only brand-new extension directories need `install.sh` rerun.
+
+### pi-durable
+
+[`pi-durable/researcher/`](pi-durable/researcher/) is a standalone TypeScript
+project — the durable research agent built on `@earendil-works/pi-durable`.
+Run with `node --experimental-strip-types`; there is no build step. It is not
+a pi extension and is not bridged by install.sh; pi spawns it as an MCP stdio
+server via `.pi/mcp.json` (symlinked to `~/.pi/agent/mcp.json` by
+`install.sh`). Research state lives in `~/.pi/agent/durable/` (SQLite,
+reports, pidfile).
+
+Both dev projects share the repo's development standards (root `AGENTS.md`)
+and the shared verification hook (`scripts/hooks/verify-project.sh`).
 
 ## neovim
 

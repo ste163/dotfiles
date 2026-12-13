@@ -1,6 +1,6 @@
 {
   "agent_settled": {
-    "command": "sh scripts/hooks/verify.sh",
+    "command": "sh ../../scripts/hooks/verify-project.sh pi-extension-development",
     "when": "dirty",
     "paths": [
       "extensions/**",

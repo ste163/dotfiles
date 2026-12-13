@@ -22,6 +22,12 @@ require("plugins.lualine")          -- uses rose-pine.palette, so rose-pine must
 require("plugins.native-image")     -- replaces vim.ui.img with the tmux-passthrough backend
 require("plugins.which-key")        -- should be last to load all keybinds
 
+-- Stops servers left with no buffer attached; see the module for the why.
+require("config.lsp-idle").setup({
+	idle_ms = 60 * 1000,
+	exempt = { ts_ls = true },
+})
+
 local fugitive_group = vim.api.nvim_create_augroup("FugitiveTerminalFix", { clear = true })
 
 -- Fugitive commit and push flow:

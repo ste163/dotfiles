@@ -74,7 +74,7 @@ description: TypeScript coding standards and testing conventions for this projec
   plain in-memory fakes.
 - **Always in-memory.** No real disk I/O, no `process.chdir`, no temp
   directories, no real network calls. Anything external is dependency-
-  injected (see `PlanModeDeps` pattern) and swapped for an in-memory fake
+  injected (see `FilePathRulesDeps` pattern) and swapped for an in-memory fake
   in tests.
 - **Fewer tests, more expectations.** When the input data is the same,
   don't write a separate test per assertion — combine into one test with

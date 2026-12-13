@@ -62,6 +62,19 @@ test("extensions directory structure", async (t) => {
           `${entry}/index.ts is missing.`,
         );
 
+        // Every extension documents itself and states where its config lives.
+        const readmePath = join(full, "README.md");
+        assert.ok(
+          statSync(readmePath, { throwIfNoEntry: false })?.isFile(),
+          `${entry}/README.md is missing. Every extension must be documented.`,
+        );
+
+        const configPath = join(full, "config.ts");
+        assert.ok(
+          statSync(configPath, { throwIfNoEntry: false })?.isFile(),
+          `${entry}/config.ts is missing. Every extension must declare its config surface.`,
+        );
+
         const specFiles = findSpecFiles(full);
         assert.ok(
           specFiles.length > 0,
