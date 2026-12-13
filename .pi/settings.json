@@ -20,7 +20,11 @@
   "theme": "rose-pine-moon",
   "ollama-models": {
     "baseUrl": "http://127.0.0.1:11434",
-    "models": ["kimi-k3.1-pro:cloud", "deepseek-v4-pro:cloud", "deepseek-v4.1-flash:cloud"]
+    "models": [
+      "kimi-k3.1-pro:cloud",
+      "deepseek-v4-pro:cloud",
+      "deepseek-v4.1-flash:cloud"
+    ]
   },
   "durable-watch": {
     "dbPath": "~/.pi/agent/durable/research.sqlite"
@@ -37,9 +41,9 @@
     "anthropicExtraUsage": false
   },
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "46.1.0",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
-    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "51.1.1",
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "52.0.0",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.1",
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "52.0.0",
     "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.6.1"
   }
 }
