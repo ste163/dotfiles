@@ -5,7 +5,7 @@
 Clone the repo and run the install script:
 
 ```sh
-git clone git@github.com:ste163/nvim-setup.git ~/Github/dotfiles
+git clone git@github.com:ste163/dotfiles.git ~/Github/dotfiles
 cd ~/Github/dotfiles
 bash ./install.sh
 ```
@@ -107,43 +107,14 @@ AGENTS.md CBM section); those files are machine-generated and gitignored.
 
 ### Extensions
 
-`.pi/extensions/` is a real, tracked directory — not a symlink itself. It holds two
-kinds of content side by side:
+`.pi/extensions/` is a real, tracked directory. The extension links inside it are not
+tracked: `install.sh` creates them, because their targets are absolute paths. It holds
+package-managed state, such as `pi-permission-system`, and links to the extensions
+themselves, which live in [`pi-extensions`](https://github.com/ste163/pi-extensions)
+at `$PI_EXTENSIONS_DIR` (default `~/Github/pi-extensions`).
 
-- **Package-managed state**, e.g. `pi-permission-system/` (installed via the `packages`
-  entry in `settings.json`). Its `config.json` is tracked/shared on purpose (that's the
-  point of this repo); its `logs/` are gitignored.
-- **Our own hand-written extensions**, whose actual source lives in
-  [`pi-extension-development/`](pi-extension-development/) — a standalone TypeScript
-  project with its own `package.json`, `tsconfig.json`, linting, formatting, and tests.
-  There is no build step: pi loads extensions via `jiti`, which runs `.ts` files
-  directly at load time, so the exact files being typechecked/linted/tested are the
-  exact same files pi loads — nothing is compiled or copied.
-
-`install.sh` bridges the two: for every directory under
-`pi-extension-development/extensions/`, it creates a matching symlink inside
-`.pi/extensions/` (e.g. `.pi/extensions/subagent -> pi-extension-development/extensions/subagent`).
-The existing whole-dir symlink (`.pi/extensions -> ~/.pi/agent/extensions`) then carries
-both the package-managed state and our dev extensions through to pi automatically.
-
-**Adding a new extension:** create it under `pi-extension-development/extensions/<name>/`
-(see that directory's own README/AGENTS.md for the required structure and workflow), then
-rerun `install.sh` once so its symlink gets created in `.pi/extensions/`. After that,
-editing the extension's source is live immediately (same as everything else symlinked
-by this repo) — only brand-new extension directories need `install.sh` rerun.
-
-### pi-durable
-
-[`pi-durable/researcher/`](pi-durable/researcher/) is a standalone TypeScript
-project — the durable research agent built on `@earendil-works/pi-durable`.
-Run with `node --experimental-strip-types`; there is no build step. It is not
-a pi extension and is not bridged by install.sh; pi spawns it as an MCP stdio
-server via `.pi/mcp.json` (symlinked to `~/.pi/agent/mcp.json` by
-`install.sh`). Research state lives in `~/.pi/agent/durable/` (SQLite,
-reports, pidfile).
-
-Both dev projects share the repo's development standards (root `AGENTS.md`)
-and the shared verification hook (`scripts/hooks/verify-project.sh`).
+`install.sh` links every directory under `$PI_EXTENSIONS_DIR/packages/` into
+`.pi/extensions/`, and that directory's own link carries them through to pi.
 
 ## neovim
 
