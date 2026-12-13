@@ -77,6 +77,21 @@ single pin, and it is acceptable while the packages live together.
 - The old project directory is deleted only after the new repository is green
   and pi loads every extension from it.
 
+## Configuration
+
+`install.sh` needs one machine-specific value: where the extensions repository
+lives. It is read from the environment, never stored in the repository.
+
+- Variable: `PI_EXTENSIONS_DIR`.
+- Default when unset: `$HOME/Github/pi-extensions`.
+- No prompt, so the installer stays a single command and can run unattended.
+- Checked before anything is touched: the directory exists and contains the
+expected packages. If not, the installer stops with one message naming the
+variable and the expected layout. No partial install.
+- Relinking is idempotent: it creates links for the packages that exist, and
+  removes links under `~/.pi/agent/extensions/` that point at a previous
+  location. Without that, the migration leaves stale links behind.
+
 ## Order of operations
 
 1. Create the repository with the root workspace files.
@@ -86,7 +101,8 @@ single pin, and it is acceptable while the packages live together.
 4. Adapt the verification script: one package on request, everything otherwise.
 5. Verify in the new repository: typecheck, lint, format, tests.
 6. Run the pi-to-go end-to-end driver from its new location.
-7. Retarget `install.sh` and `.pi/hooks.json` here, and rerun the installer.
+7. Retarget `install.sh` and `.pi/hooks.json` here, add the `PI_EXTENSIONS_DIR`
+   lookup, and rerun the installer.
 8. Start pi by hand and confirm every extension loads.
 9. Delete the old directory from this repository.
 

@@ -1,6 +1,6 @@
 # durable-watch
 
-Watches the durable jobs the current session submitted — researcher jobs —
+Watches the durable jobs the current session submitted 
 and tells the agent when one of them finishes.
 
 Everything is session-scoped. The extension keeps its state in memory, keyed
