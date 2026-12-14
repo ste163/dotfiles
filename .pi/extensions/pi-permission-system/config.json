@@ -16,9 +16,24 @@
     },
     "external_directory": "ask",
     "external_directory_read": {
+      "~/.pi": "allow",
       "~/.pi/*": "allow",
+      "~/.pi-lens": "allow",
       "~/.pi-lens/*": "allow",
-      "~/.pi-to-go/*": "allow"
+      "~/.pi-to-go": "allow",
+      "~/.pi-to-go/*": "allow",
+      "~/Github/dotfiles": "allow",
+      "~/Github/dotfiles/*": "allow",
+      "~/Github/pi-extensions": "allow",
+      "~/Github/pi-extensions/*": "allow"
+    },
+    "external_directory_write": {
+      "~/.pi-to-go": "allow",
+      "~/.pi-to-go/*": "allow",
+      "~/Github/dotfiles": "allow",
+      "~/Github/dotfiles/*": "allow",
+      "~/Github/pi-extensions": "allow",
+      "~/Github/pi-extensions/*": "allow"
     }
   }
 }

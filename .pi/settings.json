@@ -17,14 +17,15 @@
     "npm:pi-lens",
     "npm:@ollama/pi-web-search"
   ],
+  "pi-to-go": {
+    "port": 4599,
+    "bind": "192.168.4.49",
+    "advertise": "192.168.4.49"
+  },
   "theme": "rose-pine-moon",
   "ollama-models": {
     "baseUrl": "http://127.0.0.1:11434",
-    "models": [
-      "kimi-k3.1-pro:cloud",
-      "deepseek-v4-pro:cloud",
-      "deepseek-v4.1-flash:cloud"
-    ]
+    "models": ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:cloud"]
   },
   "durable-watch": {
     "dbPath": "~/.pi/agent/durable/research.sqlite"
