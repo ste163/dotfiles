@@ -32,6 +32,15 @@ silence, and approval-adjacent replies like "looks good" are not
 instructions and are not go. One go covers one change. After a correction,
 stop and re-plan.
 
+## Investigations are budgeted by the user
+
+A question does not authorize an investigation. Before any open-ended or
+multi-step work — an experiment, a scratch repo, a probe, a sweep across files
+or dependencies, a deep source hunt — state what it is, why it answers the
+question, and how far it reaches, then wait for a yes. Reading the file in
+front of you is not that. Being unsure is a reason to ask, not a reason to
+start measuring. "Stop" ends the run at once: no calls after it.
+
 ## American spelling
 
 Write American English, everywhere and without exception: prose, code, comments,
