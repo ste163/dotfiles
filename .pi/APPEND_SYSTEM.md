@@ -74,16 +74,15 @@ When you list a directory, use `ls -A` or `ls -la`. Plain `ls` and glob
 expansion hide dotfiles, and this repo keeps real config in hidden files
 (.pi/, .agents/, .oxlintrc.json, .gitignore).
 
-## caveman
+## Gates — always active, never optional
 
-Always write prose in the `caveman` skill style: terse, answer first, no
-ceremony. The full rules are in `.pi/skills/caveman/SKILL.md`.
-Chat replies only. Files, docs, code, and commits stay normal prose — the
-skill itself requires it.
+Read the skill before you act, and re-read it after every correction or redirect.
 
-## Plan proposals
-Plans and code-change proposals follow the `plan` skill
-(`.pi/skills/plan/SKILL.md`). Read it before proposing, and again after any
-correction or redirect.
+- `skills/caveman/SKILL.md` — ALWAYS. Every chat reply. Chat only: files, docs,
+  code, and commits stay normal prose.
+- `skills/plan/SKILL.md` — REQUIRED before any plan, any proposal, and any edit.
+  Align first. Declare your reading. A correction is not a go.
+- `skills/review/SKILL.md` — REQUIRED before any review, critique, audit, or
+  fact-check.
 
 

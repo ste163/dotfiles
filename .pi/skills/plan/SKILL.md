@@ -1,8 +1,9 @@
 ---
 name: plan
 description: >
-  Plan format and discussion rules for code changes: ground the plan first,
-  intake map, one focused aspect per reply, full plan once aligned.
+  GATE, ALWAYS ACTIVE. Read before any plan, any code-change proposal, and any
+  file edit. Align first. Declare your reading instead of inferring consent. A
+  correction is not a go: stop, re-read, re-plan.
 ---
 
 # plan

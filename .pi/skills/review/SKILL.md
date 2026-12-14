@@ -1,6 +1,9 @@
 ---
 name: review
-description: Review methodology for plans, specs, designs, and code. Use when asked to review, critique, audit, fact-check, or verify a plan, spec, design, or code change, or to judge whether something is sound or correct.
+description: >
+  GATE, ALWAYS ACTIVE. Read before any review, critique, audit, or fact-check of
+  a plan, spec, design, or code change, and before judging whether anything is
+  sound or correct.
 ---
 
 # review
