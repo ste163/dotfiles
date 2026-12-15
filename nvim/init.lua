@@ -34,6 +34,8 @@ local fugitive_group = vim.api.nvim_create_augroup("FugitiveTerminalFix", { clea
 --   cc              -> real terminal running `git commit -v`, flagged as the commit terminal
 --   TermClose       -> closes the flagged terminal on success and reopens :Git
 --   FugitiveChanged -> closes the status window after a successful push
+-- TermClose can arrive after the buffer is already gone, so every read here
+-- checks validity first.
 
 -- Replace fugitive's built-in cc (in-buffer commit UI) with a real
 -- terminal. The terminal buffer is flagged because TermClose has no way
@@ -66,17 +68,23 @@ vim.api.nvim_create_autocmd("TermOpen", {
 -- visible. All other terminals exit untouched.
 vim.api.nvim_create_autocmd("TermClose", {
   group = fugitive_group,
-  callback = function()
-    local buf = tonumber(vim.fn.expand("<abuf>"))
-    if not vim.b[buf].fugitive_commit_terminal then
+  callback = function(ev)
+    -- Core's own TermClose handlers run first and wipe a shell terminal that
+    -- exited cleanly, so the flag below is unreadable in that case. A
+    -- hand-closed terminal arrives dead here too. Dead means not ours.
+    if not vim.api.nvim_buf_is_valid(ev.buf) then
       return
     end
-    if vim.v.event.status == 0 then
-      vim.api.nvim_buf_delete(buf, { force = true })
-      vim.schedule(function()
-        vim.cmd.Git()
-      end)
+    if not vim.b[ev.buf].fugitive_commit_terminal then
+      return
     end
+    if vim.v.event.status ~= 0 then
+      return
+    end
+    vim.api.nvim_buf_delete(ev.buf, { force = true })
+    vim.schedule(function()
+      vim.cmd.Git()
+    end)
   end,
 })
 
