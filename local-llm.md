@@ -2,8 +2,9 @@
 
 ## Models
 
-- Default: `steambox/swift-1.5-iq3_xxs` on the SteamOS box, served by
-  Strata.
+- Default: `steambox/nemochonk-ultra` (`NemoChonk Ultra`) on the SteamOS box,
+  served by Strata.
+- NemoChonk reasoning effort: `low`, `high`, or `max`; default `high`.
 - Vision on demand: `qwen3.5:9b-q4_k_m` on the Mac via Ollama.
 
 ## SteamOS box
@@ -23,18 +24,20 @@ In `~/.bashrc` on the box:
 strata-up() {
   command strata launch \
     --restart \
-    --family swift \
-    --model iq3_xxs \
+    --family nemochonk \
+    --model ultra \
     --context 256k \
     --vision off \
+    --mtp off \
     --tune skip \
     --access lan \
     --no-api-key \
     --port 8080 \
-    --parallel 1 \
-    --set resident-budget-gib=46
+    --parallel 1
 }
 ```
+
+Both use `--restart`, so only one model runs at a time.
 
 ### Disable sleep/suspend
 
@@ -65,6 +68,13 @@ systemctl status suspend.target | head -3
 ```
 
 Expect `Loaded: masked`.
+
+After a SteamOS update, check the masks again. Expect `masked` for all four;
+rerun the mask command if any are not.
+
+```sh
+systemctl is-enabled sleep.target suspend.target hibernate.target hybrid-sleep.target
+```
 
 Undo:
 

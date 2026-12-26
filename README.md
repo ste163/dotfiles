@@ -50,7 +50,7 @@ brew install btop
 
 ## pi
 
-Install from <https://pi.dev/>. The default pi model (`steambox/swift-1.5-iq3_xxs`) runs locally on the SteamOS box, served by Strata. Setup and operational rules live in `local-llm.md`.
+Install from <https://pi.dev/>. The default pi model (`steambox/nemochonk-ultra`) runs locally on the SteamOS box, served by Strata. Setup and operational rules live in `local-llm.md`.
 
 After running `install.sh` (and after `pi` is installed), manually run:
 
@@ -63,12 +63,12 @@ to install packages referenced in `settings.json` (package installs live under
 
 ### Local LLM (SteamOS box)
 
-pi's default model (`steambox/swift-1.5-iq3_xxs`) is
+pi's default model (`steambox/nemochonk-ultra`) is
 served by Strata on the SteamOS box:
 
 ```sh
 ssh deck@steamdeck.local   # into the box
-strata-start               # launch the model server
+strata-up                  # launch the model server
 ```
 
 Notes:
