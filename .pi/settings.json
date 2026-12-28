@@ -9,9 +9,6 @@
     "modelOverrides": {
       "steambox/nemochonk-ultra": {
         "reserveTokens": 52429
-      },
-      "steambox/swift-1.5-iq3_xxs": {
-        "reserveTokens": 52429
       }
     }
   },
@@ -39,11 +36,9 @@
     "dbPath": "~/.pi/agent/durable/research.sqlite"
   },
   "subagent": {
-    "model": "steambox/nemochonk-ultra",
+    "model": "default",
     "outputCap": 51200,
     "timeoutMs": 3600000,
-    "probeHost": "steamdeck.local",
-    "probePort": 8080,
     "probeTimeoutMs": 5000
   },
   "warnings": {

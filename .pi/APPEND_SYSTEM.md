@@ -85,10 +85,12 @@ expansion hide dotfiles, and this repo keeps real config in hidden files
 
 ## Gates — always active, never optional
 
-Read the skill before you act, and re-read it after every correction or redirect.
+Read each skill when its gate requires. Re-read plan and review after every
+correction or redirect.
 
-- `skills/caveman/SKILL.md` — ALWAYS. Every chat reply. Chat only: files, docs,
-  code, and commits stay normal prose.
+- `skills/caveman/SKILL.md` — Read once at session start. Stays active until user
+  says `stop caveman` or `normal mode`. Do not re-read before chat replies. Chat
+  only: files, docs, code, and commits stay normal prose.
 - `skills/plan/SKILL.md` — REQUIRED before any plan, any proposal, and any edit.
   Align first. Declare your reading. A correction is not a go.
 - `skills/review/SKILL.md` — REQUIRED before any review, critique, audit, or
