@@ -88,9 +88,9 @@ expansion hide dotfiles, and this repo keeps real config in hidden files
 Read each skill when its gate requires. Re-read plan and review after every
 correction or redirect.
 
-- `skills/caveman/SKILL.md` — Read once at session start. Stays active until user
-  says `stop caveman` or `normal mode`. Do not re-read before chat replies. Chat
-  only: files, docs, code, and commits stay normal prose.
+- `skills/ponytail/SKILL.md` — Read once at session start. Stays active for chat
+  replies until user says `stop ponytail` or `normal mode`. Chat only: files,
+  docs, code, and commits are outside this gate.
 - `skills/plan/SKILL.md` — REQUIRED before any plan, any proposal, and any edit.
   Align first. Declare your reading. A correction is not a go.
 - `skills/review/SKILL.md` — REQUIRED before any review, critique, audit, or

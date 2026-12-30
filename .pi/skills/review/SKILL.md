@@ -25,6 +25,11 @@ asked for. Two tiers: scan for quick passes, audit for full reviews.
   supporting observations included. A claim without a location is labeled
   asserted, never stated flatly.
 
+## Verification scope and freshness
+Match review depth to the artifact and risk. Documentation-only reviews need targeted reads/diffs, not unrelated API, graph, coverage, or environment probes.
+
+Prior evidence is stale only when the underlying source, installed API/version, configuration, or environment has changed since it was produced, or when prior evidence was incomplete or contradictory. Passing time, a new conversation turn, or unrelated changes do not make evidence stale. If freshness is uncertain, label it unverified rather than automatically rechecking.
+
 ## Claim classes
 
 Classify each claim before verifying it. The class decides the check.

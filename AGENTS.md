@@ -4,6 +4,11 @@ This repo doubles as the living home of the global pi agent config. Most
 files here symlink into real config locations and apply machine-wide
 immediately.
 
+## Verification and evidence
+- Reuse evidence already in context. Do not repeat unchanged research, probes, or source reads unless stale, changed, or explicitly requested.
+- Scale verification to the artifact and risk; documentation-only changes need targeted reads/diffs, not unrelated API, graph, coverage, or environment probes.
+- Stale means the underlying source/API/version/configuration/environment changed or prior evidence was incomplete/contradictory; elapsed time alone is not stale.
+
 ## Pi topology
 
 install.sh is the source of truth for every symlink; verify with readlink,

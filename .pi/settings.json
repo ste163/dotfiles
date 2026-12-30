@@ -47,7 +47,7 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "58.1.0",
     "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.8.0",
-    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "58.0.0",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.8.0"
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"project\"}": "58.1.1",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"project\"}": "4.9.0"
   }
 }

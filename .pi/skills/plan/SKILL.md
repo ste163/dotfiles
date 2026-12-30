@@ -21,6 +21,9 @@ Ground the plan in what is real, not remembered.
   plan.
 - What cannot be verified stays an open question, never a Reasoning decision.
 
+## Verification scope
+Mandatory gate reads still apply. Reuse evidence already in context; do not repeat unchanged research, probes, or source reads unless stale, changed, or explicitly requested. Scale verification to the artifact and risk; documentation-only work needs targeted reads/diffs, not unrelated API, graph, coverage, or environment probes.
+
 ## Discussion
 
 Align before planning. The full plan comes last.
