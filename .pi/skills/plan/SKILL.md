@@ -1,9 +1,8 @@
 ---
 name: plan
 description: >
-  GATE, ALWAYS ACTIVE. Read before any plan, any code-change proposal, and any
-  file edit. Align first. Declare your reading instead of inferring consent. A
-  correction is not a go: stop, re-read, re-plan.
+  Use only when the user says the discussion is complete and asks for the plan
+  to be written. Never load it just because a task is large or a topic is deep.
 ---
 
 # plan

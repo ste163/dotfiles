@@ -1,9 +1,8 @@
 ---
 name: review
 description: >
-  GATE, ALWAYS ACTIVE. Read before any review, critique, audit, or fact-check of
-  a plan, spec, design, or code change, and before judging whether anything is
-  sound or correct.
+  Use when the user explicitly asks for a review, critique, audit, or
+  fact-check of a plan, spec, design, or code change.
 ---
 
 # review

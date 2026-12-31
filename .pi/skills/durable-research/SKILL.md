@@ -2,17 +2,17 @@
 name: durable-research
 description: >
   Long-running multi-site research. Triggers on "research X", "research what
-  we need to do", "gotchas", multi-site synthesis tasks that should run
+  we need to do", multi-site synthesis tasks that should run
   autonomously without the session's context.
 ---
 
 # durable-research
 
 When the user asks to research a topic across multiple web sources and wants
-a thorough, autonomous result — especially "research X, gotchas, what we
+a thorough, autonomous result — especially "research X" or "research what we
 need to do" — do NOT web-search inline for this. Use the durable researcher:
 
-1. Call `research_submit(topic)` immediately. The job runs in a separate
+1. Call `research_submit(topic, mode: "light")` immediately. The job runs in a separate
    durable engine in the background, on the same local model, while this
    session stays free.
 2. Tell the user the job id and that the research runs on its own. Mention
@@ -24,19 +24,13 @@ need to do" — do NOT web-search inline for this. Use the durable researcher:
    accurately, and keep the file path visible. Unresolved questions are
    listed in the report — surface them honestly.
 
-Two modes:
-- `mode: "light"` (default): a conversational quick lookup — one bounded
-  pass, up to 2 searches and 2 fetches, short report, ~1-3 minutes. Use for
-  ordinary questions; the user can push back afterwards.
-- `mode: "deep"`: thorough multi-pass research for "research this deeply",
-  "while I do something else", multi-site synthesis tasks. Takes 7-15
-  minutes and blocks chat while it runs.
+Always use `mode: "light"`. The light mode is a conversational quick lookup —
+one bounded pass, up to 2 searches and 2 fetches, short report, ~1-3 minutes.
+The user can push back afterwards.
 
-Pick light unless the user asks for depth explicitly.
+Only use `mode: "deep"` when the user explicitly asks for "deep mode". Never
+infer it from any other phrasing or context. Deep mode is thorough multi-pass
+research, takes 7-15 minutes, and runs in the background; chat stays free.
 
-## Bugs found in the researcher
-
-When the researcher misbehaves (crash, bad output, wrong file), report the
-symptom to the user. Fixes follow the root AGENTS.md testing rules: a
-regression test is written first and shown failing, then the fix. Never
-silently patch around a bug.
+If deep mode looks worthwhile, say so after submitting the light job; never
+substitute deep for light on your own.

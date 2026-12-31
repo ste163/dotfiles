@@ -83,17 +83,22 @@ When you list a directory, use `ls -A` or `ls -la`. Plain `ls` and glob
 expansion hide dotfiles, and this repo keeps real config in hidden files
 (.pi/, .agents/, .oxlintrc.json, .gitignore).
 
-## Gates — always active, never optional
+## Skills — load only when triggered
 
-Read each skill when its gate requires. Re-read plan and review after every
-correction or redirect.
+Load a skill only when its trigger matches the current moment. Never preload
+a skill at session start and never re-read one that is already loaded and
+active. Re-read the active skill after a correction or redirect.
 
-- `skills/ponytail/SKILL.md` — Read once at session start. Stays active for chat
-  replies until user says `stop ponytail` or `normal mode`. Chat only: files,
-  docs, code, and commits are outside this gate.
-- `skills/plan/SKILL.md` — REQUIRED before any plan, any proposal, and any edit.
-  Align first. Declare your reading. A correction is not a go.
-- `skills/review/SKILL.md` — REQUIRED before any review, critique, audit, or
-  fact-check.
+- `skills/ponytail/SKILL.md` — Read once at session start. Stays active for
+  chat replies until the user says `stop ponytail` or `normal mode`. Never
+  re-read it. Chat only: files, docs, code, and commits are outside this gate.
+- `skills/discussion/SKILL.md` — Load when a topic is being discussed back and
+  forth: exploring direction, answering questions, or aligning before a plan.
+  Not for a single factual question or a quick answer.
+- `skills/plan/SKILL.md` — Load only when the user explicitly says the
+  discussion is complete and asks for the plan to be written in chat for final alignment. Do not infer this
+  from task size or topic depth.
+- `skills/review/SKILL.md` — Load only when the user explicitly asks for a
+  review, critique, audit, or fact-check of a plan, code, or design.
 
 
